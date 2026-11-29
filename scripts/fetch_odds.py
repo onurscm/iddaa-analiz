@@ -27,7 +27,9 @@ LIST_URL = "https://www.bilyoner.com/api/v3/mobile/aggregator/gamelist/all/v1?ta
 DETAIL_URL = "https://www.bilyoner.com/api/v3/mobile/aggregator/match-card/{id}/odds?isLiveEvent=false&isPopular=false"
 DETAIL_DIR = Path("data/detail")
 DETAIL_HORIZON_H = 48
-UEFA_RE = __import__("re").compile(r"(şampiyonlar ligi|avrupa ligi|konferans ligi|uefa)", __import__("re").I)
+import re as _re
+# Yalnızca UEFA kupaları: "Afrika/CAF/AFC Şampiyonlar Ligi" gibi diğer kıta turnuvaları hariç
+UEFA_RE = _re.compile(r"(^uefa\b|^(şampiyonlar ligi|avrupa ligi|avrupa konferans ligi|konferans ligi)\b)", _re.I)
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",

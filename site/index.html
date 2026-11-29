@@ -25,9 +25,15 @@
         <p class="eyebrow" id="updated">Yükleniyor</p>
         <h1 class="large-title" id="title">En Olası</h1>
       </div>
+      <div style="display:flex;gap:8px">
+      <button class="icon-btn" id="leaguesBtn" aria-label="Lig filtresi" style="position:relative">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 5h16l-6 7.5V19l-4 2v-8.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+        <b class="badge" id="lgCount" hidden style="top:-4px;left:auto;right:-4px">0</b>
+      </button>
       <button class="icon-btn" id="refresh" aria-label="Verileri yenile">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
+      </div>
     </div>
     <div class="chips" id="days" role="tablist" aria-label="Gün"></div>
   </header>
@@ -37,6 +43,8 @@
     <div id="banner"></div>
     <section class="view" id="view-picks" data-view="picks"></section>
     <section class="view" id="view-matches" data-view="matches" hidden></section>
+    <section class="view" id="view-uefa" data-view="uefa" hidden></section>
+    <section class="view" id="view-slip" data-view="slip" hidden></section>
     <section class="view" id="view-record" data-view="record" hidden></section>
   </main>
 
@@ -49,13 +57,17 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.5l3.6 2.6-1.4 4.2H9.8l-1.4-4.2z" fill="currentColor"/></svg>
       <span>Maçlar</span>
     </button>
-    <button class="tab" data-tab="record">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      <span>Başarı</span>
+    <button class="tab" data-tab="uefa">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v4a5 5 0 0 1-10 0zM7 6H4a3 3 0 0 0 3 4M17 6h3a3 3 0 0 1-3 4M12 13v4M8 20h8M9 17h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Avrupa</span>
     </button>
     <button class="tab" data-tab="slip" id="slipTab">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>
       <span>Kupon</span><b class="badge" id="slipCount" hidden>0</b>
+    </button>
+    <button class="tab" data-tab="record">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <span>Başarı</span>
     </button>
   </nav>
 </div>
