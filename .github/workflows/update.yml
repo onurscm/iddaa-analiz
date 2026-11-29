@@ -1,0 +1,53 @@
+name: Oranları güncelle ve yayınla
+
+on:
+  schedule:
+    # Türkiye saatiyle 07:00–01:00 arası her 30 dakikada bir (UTC 04:00–22:30)
+    - cron: "7,37 4-22 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Geçmiş maç verisi (günde bir yenilenir)
+        uses: actions/cache@v4
+        with:
+          path: data/history
+          key: history-${{ github.run_id }}
+          restore-keys: history-
+
+      - name: Geçmiş veriyi güncelle
+        run: |
+          if [ -z "$(find data/history -name '*.csv' -mmin -1440 2>/dev/null | head -1)" ]; then
+            python scripts/fetch_history.py
+          else
+            echo "Geçmiş veri güncel, atlandı."
+          fi
+
+      - name: bilyoner bültenini çek
+        run: python scripts/fetch_odds.py
+
+      - name: Tahminleri üret
+        run: python scripts/predict.py
+
+      - name: Cloudflare Pages'e yükle
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4.40.0 pages deploy site --project-name iddaa-analiz --branch main --commit-dirty=true
