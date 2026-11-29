@@ -17,7 +17,8 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from engine.markets import derive  # noqa: E402
+from engine.bilyoner_map import model_key, score_other, score_prob  # noqa: E402
+from engine.markets import derive, derive_full  # noqa: E402
 from engine.model import fit  # noqa: E402
 from engine.names import league_code, match_team  # noqa: E402
 from engine.odds import blend, devig, kelly, margin  # noqa: E402
@@ -38,7 +39,92 @@ MIN_P = 0.25
 MIN_REL = 0.6
 EXPECTED_SELS = {"MS": {"1", "X", "2"}, "IY": {"1", "X", "2"}, "2Y": {"1", "X", "2"}, "KG": {"VAR", "YOK"},
                  "IYKG": {"VAR", "YOK"}, "TC": {"TEK", "CIFT"}, "TG": {"0-1", "2-3", "4-5", "6+"}, "AU": {"A", "U"}}
-MAX_DISAGREE = 0.12  # model ile piyasa MS olasılıkları arasında izin verilen en büyük ortalama fark
+MAX_DISAGREE = 0.12
+DETAIL_IN = Path("data/detail")
+DETAIL_OUT = Path("site/data/e")
+CAT_BY_MRST = {
+    "Gol": {101, 603, 604, 4, 91, 87, 722, 723, 89},
+    "Yarılar": {88, 60, 90, 720, 821, 36, 77, 719, 6, 84, 85, 729, 730, 861, 862, 866, 727, 728, 69, 72},
+    "Handikap": {100, 11},
+    "Skor": {86, 717, 718},
+    "Kombine": {7, 698, 700, 724, 699, 937},
+}
+POPULAR = {1, 92, 89, 88, 90}
+# Sürpriz kupon adayları (model anahtarları): özellikle İY / 2Y karşılıklı gol
+SURPRISE_KEYS = {
+    "IYKG|VAR": 3, "2YKG|VAR": 3, "YARIKG|E/E": 3, "YARIKG|E/H": 1, "YARIKG|H/E": 2,
+    "IYMS|1/2": 1, "IYMS|2/1": 1, "IYMS|X/1": 1, "IYMS|X/2": 1, "IYMS|1/X": 1, "IYMS|2/X": 1, "MS|X": 1,
+    "KGAU3.5|U/VAR": 2, "MSKG|X/VAR": 2, "IYMSKG|X/VAR": 2, "IYMSKG|1/VAR": 2, "IYMSKG|2/VAR": 2,
+    "COKYARI|1": 1, "EVIKIYARIGOL|E": 1, "DEPIKIYARIGOL|E": 1,
+}
+
+
+def category(m: dict) -> str:
+    mrst = m.get("mrst")
+    if m.get("tab") in ("Korner",) or "Korner" in (m.get("name") or ""):
+        return "Korner"
+    if m.get("tab") == "Oyuncu/Özel":
+        return "Oyuncu"
+    for cat, ids in CAT_BY_MRST.items():
+        if mrst in ids:
+            return cat
+    return "Diğer"
+
+
+def detail_markets(raw: list[dict], probs: dict | None, weights: dict, status: str) -> tuple[list[dict], list[dict]]:
+    """Maç detayındaki her pazar için piyasa, model ve harman olasılıkları; sürpriz adayları."""
+    out, sur = [], []
+    use_model = probs is not None and status == "model"
+    for m in raw:
+        sels = m["sels"]
+        odds = [x["o"] for x in sels]
+        keys = [model_key(m["mrst"], m.get("sov"), x["l"], m.get("name") or "") for x in sels]
+        p_mod = []
+        for k in keys:
+            if not use_model or not k:
+                p_mod.append(None); continue
+            v = probs.get(k)
+            if v is None and k.startswith(("SKOR|", "IYSKOR|")):
+                v = score_other(probs, [kk.split("|", 1)[1] for kk in keys if kk], k.split("|")[0]) if k.endswith("DIGER") else score_prob(probs, k)
+            p_mod.append(v)
+        non_excl = m["mrst"] in (92, 77)  # çifte şans: toplam 2
+        imp = sum(1 / o for o in odds)
+        p_mkt = None
+        if len(odds) >= 2:
+            if non_excl and 1.9 < imp < 2.8:
+                p_mkt = devig(odds, 2.0)
+            elif not non_excl and 1.0 < imp < 1.6:
+                p_mkt = devig(odds)
+        have_model = all(x is not None for x in p_mod) and len(sels) >= 2
+        if have_model and p_mkt is None and not non_excl:
+            s_ = sum(p_mod)
+            p_mod = [x / s_ for x in p_mod] if s_ > 0 else p_mod
+        fam = "AU" if m["mrst"] in (101, 60, 603, 604, 4, 89, 91, 720, 821, 719, 722, 723) else "MS"
+        w = weights.get(fam, weights["default"]) if have_model and p_mkt is not None else (1.0 if have_model else 0.0)
+        if p_mkt is None and not have_model:
+            p_fin = [None] * len(sels)
+        elif p_mkt is None:
+            p_fin = p_mod
+        elif have_model and non_excl:
+            p_fin = [w * a + (1 - w) * b for a, b in zip(p_mod, p_mkt)]
+        elif have_model:
+            p_fin = blend(p_mod, p_mkt, w)
+        else:
+            p_fin = p_mkt
+        rows = []
+        for x, k, pm, pd_, pf in zip(sels, keys, p_mkt or [None] * len(sels), p_mod, p_fin):
+            ev = None if pf is None else pf * x["o"] - 1
+            rows.append({"l": x["l"], "o": x["o"], "p": None if pf is None else round(pf, 4),
+                         "pm": None if pm is None else round(pm, 4), "pd": None if pd_ is None else round(pd_, 4),
+                         "ev": None if ev is None else round(ev, 4), "k": k})
+            if k in SURPRISE_KEYS and pf is not None and 2.0 <= x["o"] <= 15:
+                sur.append({"k": k, "l": x["l"], "m": m.get("name"), "o": x["o"], "p": round(pf, 4), "ev": round(ev, 4),
+                            "w": SURPRISE_KEYS[k], "mbs": m.get("mbs")})
+        out.append({"name": m.get("name"), "cat": category(m), "pop": m["mrst"] in POPULAR or (m["mrst"] == 101 and str(m.get("sov")) in ("2.5",)),
+                    "mrst": m["mrst"], "mbs": m.get("mbs"),
+                    "margin": round(imp / (2 if non_excl else 1) - 1, 4) if p_mkt is not None else None, "sel": rows})
+    sur.sort(key=lambda x: (-x["w"], -x["ev"]))
+    return out, sur[:8]  # model ile piyasa MS olasılıkları arasında izin verilen en büyük ortalama fark
 
 
 def family(mk: str) -> str:
@@ -134,7 +220,7 @@ def main() -> None:
             if h and a and h != a and min(hs, as_) >= 0.8:
                 p = mdl["params"]
                 lh, la = combine(p, mdl["market"], h, a, kappa)
-                probs_model = derive(lh, la, p.rho, p.ht_share)
+                probs_model = derive_full(lh, la, p.rho, p.ht_share)
                 rel = p.reliability(h, a)
                 mapping = {"home": h, "away": a, "score": round(min(hs, as_), 2), "xg": [round(lh, 2), round(la, 2)]}
 
@@ -200,16 +286,35 @@ def main() -> None:
             markets.append({"m": mk, "margin": round(margin(odds, 2.0 if mk == "CS" else 1.0), 4) if mk != "SKOR" or "DIGER" in sel_odds else None,
                             "w": w, "sel": rows})
 
+        # maç detayı (tüm seçenekler) → ayrı dosya
+        has_detail, sur = False, []
+        fd = DETAIL_IN / f"{e['id']}.json"
+        if fd.exists():
+            try:
+                raw = json.loads(fd.read_text())
+                dm, sur = detail_markets(raw, probs_model, weights, status)
+                DETAIL_OUT.mkdir(parents=True, exist_ok=True)
+                (DETAIL_OUT / f"{e['id']}.json").write_text(json.dumps({"id": e["id"], "markets": dm}, ensure_ascii=False, separators=(",", ":")))
+                has_detail = True
+            except Exception as ex:  # noqa: BLE001
+                print(f"  ! detay işlenemedi {e['id']}: {ex}", file=sys.stderr)
+
         out_events.append({
             "id": e["id"], "kickoff": e["kickoff"], "league": e.get("league"), "lg": code,
             "lgName": LEAGUE_NAMES.get(code, e.get("league")), "home": e["home"], "away": e["away"],
             "mbs": e.get("mbs"), "status": status, "rel": round(rel, 2), "map": mapping,
+            "uefa": bool(e.get("uefa")), "detail": has_detail, "sur": sur, "tv": e.get("channel"),
             "form": {"home": form(hist_cache, code, mapping["home"]) if mapping else [],
                      "away": form(hist_cache, code, mapping["away"]) if mapping else []},
             "markets": markets,
         })
 
     picks.sort(key=lambda x: -x["ev"])
+    if DETAIL_OUT.exists():  # eski maç dosyalarını temizle
+        keep = {ev["id"] for ev in out_events}
+        for f in DETAIL_OUT.glob("*.json"):
+            if f.stem not in keep:
+                f.unlink()
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps({
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

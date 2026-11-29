@@ -11,7 +11,7 @@ from .model import half_matrices, score_matrix
 
 OU_LINES = (0.5, 1.5, 2.5, 3.5, 4.5, 5.5)
 HT_OU_LINES = (0.5, 1.5, 2.5)
-TEAM_OU_LINES = (0.5, 1.5, 2.5)
+TEAM_OU_LINES = (0.5, 1.5, 2.5, 3.5)
 HANDICAPS = (-3, -2, -1, 1, 2, 3)  # ev sahibine eklenen gol (Avrupa tipi 3 yollu)
 
 
@@ -131,3 +131,92 @@ def group(probs: dict[str, float]) -> dict[str, dict[str, float]]:
         mk, sel = k.split("|", 1)
         g.setdefault(mk, {})[sel] = v
     return g
+
+
+# ---------------------------------------------------------------------------
+# Genişletilmiş pazarlar: iki yarının ortak dağılımı (İY skoru × 2Y skoru) üzerinden.
+# Yarılar bağımsız Poisson kabul edilir; MS'e bağlı olanlarda maç sonu matrisi (DC) esas alınır.
+# ---------------------------------------------------------------------------
+HALF_MAX = 7
+
+
+def derive_full(lh: float, la: float, rho: float, ht_share: float) -> dict[str, float]:
+    out = derive(lh, la, rho, ht_share)
+    m = score_matrix(lh, la, rho)
+    n = m.shape[0]
+    H, A = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
+    tot = H + A
+    r = _res(H, A)
+    kg = (H > 0) & (A > 0)
+
+    # MS + x,5 A/Ü (tüm çizgiler) ve KG + x,5 A/Ü
+    for ln in (1.5, 2.5, 3.5, 4.5):
+        for k, s in enumerate(RES):
+            out[f"MSAU{ln}|{s}/U"] = float(m[(r == k) & (tot > ln)].sum())
+            out[f"MSAU{ln}|{s}/A"] = float(m[(r == k) & (tot < ln)].sum())
+        for kgv, mask in (("VAR", kg), ("YOK", ~kg)):
+            out[f"KGAU{ln}|U/{kgv}"] = float(m[mask & (tot > ln)].sum())
+            out[f"KGAU{ln}|A/{kgv}"] = float(m[mask & (tot < ln)].sum())
+
+    # Kaç farkla kazanır
+    d = H - A
+    out.update({"FARK|EV3+": float(m[d >= 3].sum()), "FARK|EV2": float(m[d == 2].sum()), "FARK|EV1": float(m[d == 1].sum()),
+                "FARK|X": float(m[d == 0].sum()), "FARK|DEP1": float(m[d == -1].sum()), "FARK|DEP2": float(m[d == -2].sum()),
+                "FARK|DEP3+": float(m[d <= -3].sum())})
+
+    # İlk golü kim atar: gol olursa ilk golün sahibi, gol oranlarıyla orantılı
+    p00 = float(m[0, 0])
+    out["ILKGOL|1"] = (1 - p00) * lh / (lh + la)
+    out["ILKGOL|2"] = (1 - p00) * la / (lh + la)
+    out["ILKGOL|YOK"] = p00
+
+    # Yarıların ortak dağılımı
+    m1, m2 = half_matrices(lh, la, ht_share, HALF_MAX)
+    g = np.arange(HALF_MAX + 1)
+    h1, a1, h2, a2 = np.meshgrid(g, g, g, g, indexing="ij")
+    J = m1[:, :, None, None] * m2[None, None, :, :]
+    J = J / J.sum()
+
+    def P(mask) -> float:
+        return float(J[mask].sum())
+
+    kg1, kg2 = (h1 > 0) & (a1 > 0), (h2 > 0) & (a2 > 0)
+    out["2YKG|VAR"], out["2YKG|YOK"] = P(kg2), P(~kg2)
+    out["YARIKG|E/E"], out["YARIKG|E/H"] = P(kg1 & kg2), P(kg1 & ~kg2)
+    out["YARIKG|H/E"], out["YARIKG|H/H"] = P(~kg1 & kg2), P(~kg1 & ~kg2)
+    t1, t2 = h1 + a1, h2 + a2
+    out["COKYARI|1"], out["COKYARI|E"], out["COKYARI|2"] = P(t1 > t2), P(t1 == t2), P(t1 < t2)
+    out["EVCOKYARI|1"], out["EVCOKYARI|E"], out["EVCOKYARI|2"] = P(h1 > h2), P(h1 == h2), P(h1 < h2)
+    out["DEPCOKYARI|1"], out["DEPCOKYARI|E"], out["DEPCOKYARI|2"] = P(a1 > a2), P(a1 == a2), P(a1 < a2)
+    for key, mask in (("IKIYARI15A", (t1 < 1.5) & (t2 < 1.5)), ("IKIYARI15U", (t1 > 1.5) & (t2 > 1.5)),
+                      ("EVIKIYARIGOL", (h1 > 0) & (h2 > 0)), ("DEPIKIYARIGOL", (a1 > 0) & (a2 > 0)),
+                      ("EVYARIKAZ", (h1 > a1) | (h2 > a2)), ("DEPYARIKAZ", (a1 > h1) | (a2 > h2)),
+                      ("EVIKIYARIKAZ", (h1 > a1) & (h2 > a2)), ("DEPIKIYARIKAZ", (a1 > h1) & (a2 > h2))):
+        p = P(mask)
+        out[f"{key}|E"], out[f"{key}|H"] = p, 1 - p
+    # İlk yarı ek pazarlar
+    o1 = float(m1[np.subtract.outer(g, g) > 0].sum()); x1 = float(np.trace(m1)); w1 = 1 - o1 - x1
+    out.update({"IYCS|1X": o1 + x1, "IYCS|12": o1 + w1, "IYCS|X2": x1 + w1})
+    H1, A1 = np.meshgrid(g, g, indexing="ij")
+    tek1 = float(m1[(H1 + A1) % 2 == 1].sum())
+    out["IYTC|TEK"], out["IYTC|CIFT"] = tek1, 1 - tek1
+    acc = 0.0
+    for i in range(3):
+        for j in range(3):
+            out[f"IYSKOR|{i}-{j}"] = float(m1[i, j]); acc += float(m1[i, j])
+    out["IYSKOR|DIGER"] = 1 - acc
+    r1 = _res(H1, A1)
+    kgh = (H1 > 0) & (A1 > 0)
+    for k, s in enumerate(RES):
+        out[f"IYMSAU1.5|{s}/A"] = float(m1[(r1 == k) & (H1 + A1 < 1.5)].sum())
+        out[f"IYMSAU1.5|{s}/U"] = float(m1[(r1 == k) & (H1 + A1 > 1.5)].sum())
+        out[f"IYMSKG|{s}/VAR"] = float(m1[(r1 == k) & kgh].sum())
+        out[f"IYMSKG|{s}/YOK"] = float(m1[(r1 == k) & ~kgh].sum())
+    # Takımların ilk yarı golleri
+    for ln in (0.5, 1.5):
+        u = float(m1[H1 > ln].sum()); out[f"EVIYAU{ln}|U"], out[f"EVIYAU{ln}|A"] = u, 1 - u
+        u = float(m1[A1 > ln].sum()); out[f"DEPIYAU{ln}|U"], out[f"DEPIYAU{ln}|A"] = u, 1 - u
+    # Skor 'diğer' bilyoner listesine göre ayrıca hesaplanır (bkz. bilyoner_map)
+    out["_matrix"] = m  # type: ignore[assignment]
+    out["_m1"] = m1  # type: ignore[assignment]
+    return out

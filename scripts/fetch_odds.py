@@ -24,6 +24,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 LIST_URL = "https://www.bilyoner.com/api/v3/mobile/aggregator/gamelist/all/v1?tabType=1&bulletinType=2"
+DETAIL_URL = "https://www.bilyoner.com/api/v3/mobile/aggregator/match-card/{id}/odds?isLiveEvent=false&isPopular=false"
+DETAIL_DIR = Path("data/detail")
+DETAIL_HORIZON_H = 48
+UEFA_RE = __import__("re").compile(r"(şampiyonlar ligi|avrupa ligi|konferans ligi|uefa)", __import__("re").I)
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
@@ -90,6 +94,8 @@ def convert(data: dict, now_ms: float) -> list[dict]:
         if "MS|1" not in odds:
             continue
         events.append({
+            "_esdl": e["esdl"],
+            "uefa": bool(UEFA_RE.search(e.get("lgn") or "")),
             "id": str(e["id"]),
             "kickoff": datetime.fromtimestamp(e["esdl"] / 1000, tz=timezone.utc).isoformat(),
             "league": (e.get("lgn") or "").strip(),
@@ -104,6 +110,74 @@ def convert(data: dict, now_ms: float) -> list[dict]:
     return events
 
 
+def normalize_detail(raw: dict) -> list[dict]:
+    """match-card yanıtı → pazar listesi. Aynı pazar 'Tümü' ve kendi sekmesinde tekrar eder; tekilleştirilir."""
+    markets: dict[int, dict] = {}
+    for tab in raw.get("oddGroupTabs", []) or []:
+        title = tab.get("title") or ""
+        for grp in tab.get("matchCardOdds", []) or []:
+            for o in grp.get("oddList", []) or []:
+                if "id" not in o or o.get("mrt") not in (1, 2):
+                    continue
+                try:
+                    val = float(o["val"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                mid = o.get("mrId")
+                mk = markets.get(mid)
+                if mk is None:
+                    mk = markets[mid] = {"id": mid, "name": o.get("mrn") or grp.get("name"), "mrst": o.get("mrst"),
+                                         "sov": o.get("sov"), "mbs": o.get("mbs") or grp.get("mbs"), "tab": None,
+                                         "order": grp.get("matchCardOrder", 9999), "sels": {}}
+                if title and title != "Tümü" and not mk["tab"]:
+                    mk["tab"] = title
+                if val > 1.0:
+                    mk["sels"][o["id"]] = {"l": (o.get("n") or "").strip(), "o": val, "ocn": o.get("ocn")}
+    out = []
+    for mk in sorted(markets.values(), key=lambda x: x["order"]):
+        sels = sorted(mk.pop("sels").values(), key=lambda x: x["ocn"] or 0)
+        if sels:
+            mk["sels"] = sels
+            out.append(mk)
+    return out
+
+
+def fetch_details(events: list[dict], now_ms: float) -> int:
+    """Önbellekli detay çekimi. Yakın maçlar sık, uzak maçlar seyrek yenilenir."""
+    from concurrent.futures import ThreadPoolExecutor
+    DETAIL_DIR.mkdir(parents=True, exist_ok=True)
+    todo = []
+    for e in events:
+        hours = (e["_esdl"] - now_ms) / 3.6e6
+        if hours > DETAIL_HORIZON_H:
+            continue
+        ttl_min = 25 if hours < 6 else 120 if hours < 24 else 360
+        f = DETAIL_DIR / f"{e['id']}.json"
+        if f.exists() and (time.time() - f.stat().st_mtime) / 60 < ttl_min:
+            continue
+        todo.append(e["id"])
+
+    def one(eid):
+        try:
+            raw = get_json(DETAIL_URL.format(id=eid))
+            mk = normalize_detail(raw)
+            if mk:
+                (DETAIL_DIR / f"{eid}.json").write_text(json.dumps(mk, ensure_ascii=False, separators=(",", ":")))
+                return 1
+        except Exception as ex:  # noqa: BLE001
+            print(f"  ! detay {eid}: {ex}", file=sys.stderr)
+        return 0
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        n = sum(pool.map(one, todo))
+    # artık bültende olmayan maçların detaylarını sil
+    keep = {e["id"] for e in events}
+    for f in DETAIL_DIR.glob("*.json"):
+        if f.stem not in keep:
+            f.unlink()
+    return n
+
+
 def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] == "--file":
         data = json.loads(Path(sys.argv[2]).read_text())
@@ -114,6 +188,11 @@ def main() -> None:
     events = convert(data, now_ms)
     if not events:
         sys.exit("bilyoner bülteninde maç bulunamadı; veri biçimi değişmiş olabilir.")
+    if now_ms:
+        n = fetch_details(events, now_ms)
+        print(f"{n} maçın detayı yenilendi")
+    for e in events:
+        e.pop("_esdl", None)
     Path("data").mkdir(exist_ok=True)
     Path("data/odds.json").write_text(json.dumps({
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
