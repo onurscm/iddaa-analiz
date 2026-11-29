@@ -76,7 +76,8 @@ let byId = new Map();
 let pickKey = new Set();
 const S = { tab: store.get('tab', 'picks'), day: 'all', slip: store.get('slip', []).filter(x => x && x.o), stake: store.get('stake', 100),
   minOdd: store.get('minOdd', 1.5), leagues: new Set(store.get('leagues', [])),
-  b: Object.assign({ type: 'kg', n: 3, scope: 'leagues' }, store.get('builder', {})), proposal: null };
+  b: Object.assign({ type: 'kgkg', n: 3, scope: 'leagues' }, store.get('builder', {})), proposal: null };
+if (!['kgkg', 'g6', 'mix'].includes(S.b.type)) S.b.type = 'kgkg';  // eski kayıtlı tür
 const detailCache = new Map();
 
 /* ---------- veri ---------- */
@@ -413,16 +414,21 @@ function slipInfo(x, e) {
 }
 
 /* ---------- sürpriz kupon üretici ---------- */
-const KG_KEYS = new Set(['IYKG|VAR', '2YKG|VAR', 'YARIKG|E/E', 'YARIKG|H/E', 'YARIKG|E/H']);
+// Kupon türleri ve kabul ettikleri seçimler
+const BTYPES = {
+  kgkg: { label: 'Her iki yarıda KG', keys: new Set(['YARIKG|E/E']) },
+  g6: { label: '6+ Gol', keys: new Set(['TG|6+', 'AU5.5|U']) },
+  mix: { label: 'Karışık', keys: null },
+};
 function buildCoupon(shuffle) {
   const pool = upcoming().filter(e => new Date(e.kickoff) > Date.now() && e.sur && e.sur.length)
     .filter(e => S.b.scope === 'uefa' ? e.uefa : inLeague(e));
   const jitter = () => (shuffle ? (Math.random() - 0.5) * 0.12 : 0);
   // her maç için aday listesi, en iyiden kötüye
   const per = pool.map(e => {
-    let c = e.sur.filter(x => S.b.type === 'kg' ? KG_KEYS.has(x.k) : true).map(x => ({ x, score: x.ev + jitter() }));
-    if (S.b.type === 'kg') c.sort((a, b) => (b.x.k.endsWith('VAR') || b.x.k === 'YARIKG|E/E') - (a.x.k.endsWith('VAR') || a.x.k === 'YARIKG|E/E') || b.score - a.score);
-    else c.sort((a, b) => b.score - a.score);
+    const ks = BTYPES[S.b.type].keys;
+    const c = e.sur.filter(x => !ks || ks.has(x.k)).map(x => ({ x, score: x.ev + jitter() }));
+    c.sort((a, b) => b.score - a.score);  // aynı türde en az kaybettiren (ör. 6+ Gol ile 5,5 Üst'ten oranı iyi olan)
     return { e, c };
   }).filter(r => r.c.length);
   per.sort((a, b) => b.c[0].score - a.c[0].score);
@@ -436,7 +442,8 @@ function buildCoupon(shuffle) {
     used.set(pick.x.k, (used.get(pick.x.k) || 0) + 1);
     chosen.push({ e: r.e, x: pick.x });
   }
-  S.proposal = { items: chosen.map(c => ({ id: c.e.id, m: c.x.m, s: c.x.l, o: c.x.o, p: c.x.p, mbs: Math.max(c.e.mbs || 1, c.x.mbs || 1) })), pool: pool.length };
+  const FRIENDLY = { 'YARIKG|E/E': 'Her iki yarıda KG Var', 'AU5.5|U': '5,5 Üst (6+ gol)' };
+  S.proposal = { items: chosen.map(c => ({ id: c.e.id, m: c.x.m, s: FRIENDLY[c.x.k] || c.x.l, o: c.x.o, p: c.x.p, mbs: Math.max(c.e.mbs || 1, c.x.mbs || 1) })), pool: pool.length };
 }
 function couponStats(items) {
   const odd = items.reduce((a, x) => a * x.o, 1);
@@ -448,10 +455,10 @@ function builderHTML() {
   const pr = S.proposal;
   let res = '';
   if (pr) {
-    if (!pr.items.length) res = `<p class="note">Bu seçimlerle uygun maç bulunamadı. ${pr.pool ? 'Maç sayısını azaltmayı ya da türü "Karışık" yapmayı deneyin.' : 'Seçili liglerde önümüzdeki 48 saatte tüm seçenekleri yüklenmiş maç yok; lig filtresini genişletin.'}</p>`;
+    if (!pr.items.length) res = `<p class="note">Bu seçimlerle uygun maç bulunamadı. ${pr.pool ? 'Bu tür her maçta bültene açılmıyor; maç sayısını azaltmayı, lig filtresini genişletmeyi ya da türü "Karışık" yapmayı deneyin.' : 'Seçili liglerde önümüzdeki 48 saatte tüm seçenekleri yüklenmiş maç yok; lig filtresini genişletin.'}</p>`;
     else {
       const st = couponStats(pr.items);
-      res = `<div class="list">${pr.items.map(x => { const e = byId.get(x.id); return `<div class="slip-row" style="grid-template-columns:1fr auto">
+      res = `${pr.items.length < S.b.n ? `<p class="note" style="margin:0">Bu türde yalnızca ${pr.items.length} uygun maç bulundu; kupon ${pr.items.length} maçlık oluşturuldu.</p>` : ''}<div class="list">${pr.items.map(x => { const e = byId.get(x.id); return `<div class="slip-row" style="grid-template-columns:1fr auto">
         ${slipInfo(x, e)}
         <div style="text-align:right"><div class="num" style="font-weight:700">${nf(x.o)}</div><div class="num" style="font-size:12px;color:var(--ink-3)">${pct(x.p, x.p < .1 ? 1 : 0)}</div></div></div>`; }).join('')}</div>
         <dl class="slip-total">
@@ -463,8 +470,8 @@ function builderHTML() {
     }
   }
   return `<div class="builder">
-    <div><h3>Sürpriz kupon önerisi</h3><p>Seçili lig${S.b.scope === 'uefa' ? ' yerine Avrupa kupası' : ''} maçlarından, her maçtan bir sürpriz seçim. Sürpriz seçimler yüksek oranlı ve düşük olasılıklıdır; kupon büyüdükçe tutma olasılığı hızla düşer.</p></div>
-    <label class="l">Tür</label>${seg('type', [['kg', 'İY / 2Y KG Var'], ['mix', 'Karışık sürpriz']])}
+    <div><h3>Sürpriz kupon önerisi</h3><p>${{ kgkg: 'Her maçtan "1. Yarı ve 2. Yarı Karşılıklı Gol: Evet/Evet" seçimi.', g6: 'Her maçtan "Toplam Gol 6+" seçimi; maçta bu pazar yoksa "5,5 Üst".', mix: 'Her maçtan bir sürpriz seçim; aynı türden en fazla 2.' }[S.b.type]} ${S.b.scope === 'uefa' ? 'Avrupa kupası' : 'Seçili lig'} maçlarından, en az kaybettirenler öne alınır. Bu seçimler yüksek oranlı ve düşük olasılıklıdır; kupon büyüdükçe tutma olasılığı hızla düşer.</p></div>
+    <label class="l">Tür</label>${seg('type', Object.entries(BTYPES).map(([k, v]) => [k, v.label]))}
     <label class="l">Maç sayısı</label>${seg('n', [[2, '2'], [3, '3'], [4, '4'], [5, '5'], [6, '6']])}
     <label class="l">Kapsam</label>${seg('scope', [['leagues', S.leagues.size ? `Seçili ${S.leagues.size} lig` : 'Tüm ligler'], ['uefa', 'Avrupa kupaları']])}
     <button class="btn primary block" data-act="build">Kupon oluştur</button>

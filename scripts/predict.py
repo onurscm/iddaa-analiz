@@ -50,13 +50,16 @@ CAT_BY_MRST = {
     "Kombine": {7, 698, 700, 724, 699, 937},
 }
 POPULAR = {1, 92, 89, 88, 90}
-# Sürpriz kupon adayları (model anahtarları): özellikle İY / 2Y karşılıklı gol
+# Sürpriz kupon adayları (model anahtarları). Kupon türleri: her iki yarıda KG Var, 6+ gol, karışık
 SURPRISE_KEYS = {
+    "TG|6+": 3, "AU5.5|U": 3,
     "IYKG|VAR": 3, "2YKG|VAR": 3, "YARIKG|E/E": 3, "YARIKG|E/H": 1, "YARIKG|H/E": 2,
     "IYMS|1/2": 1, "IYMS|2/1": 1, "IYMS|X/1": 1, "IYMS|X/2": 1, "IYMS|1/X": 1, "IYMS|2/X": 1, "MS|X": 1,
     "KGAU3.5|U/VAR": 2, "MSKG|X/VAR": 2, "IYMSKG|X/VAR": 2, "IYMSKG|1/VAR": 2, "IYMSKG|2/VAR": 2,
     "COKYARI|1": 1, "EVIKIYARIGOL|E": 1, "DEPIKIYARIGOL|E": 1,
 }
+# Yüksek oranlı sürpriz pazarlar için daha geniş oran aralığı
+SURPRISE_MAX_ODD = {"TG|6+": 80, "AU5.5|U": 80, "YARIKG|E/E": 60}
 
 
 def category(m: dict) -> str:
@@ -117,14 +120,14 @@ def detail_markets(raw: list[dict], probs: dict | None, weights: dict, status: s
             rows.append({"l": x["l"], "o": x["o"], "p": None if pf is None else round(pf, 4),
                          "pm": None if pm is None else round(pm, 4), "pd": None if pd_ is None else round(pd_, 4),
                          "ev": None if ev is None else round(ev, 4), "k": k})
-            if k in SURPRISE_KEYS and pf is not None and 2.0 <= x["o"] <= 15:
+            if k in SURPRISE_KEYS and pf is not None and 2.0 <= x["o"] <= SURPRISE_MAX_ODD.get(k, 15):
                 sur.append({"k": k, "l": x["l"], "m": m.get("name"), "o": x["o"], "p": round(pf, 4), "ev": round(ev, 4),
                             "w": SURPRISE_KEYS[k], "mbs": m.get("mbs")})
         out.append({"name": m.get("name"), "cat": category(m), "pop": m["mrst"] in POPULAR or (m["mrst"] == 101 and str(m.get("sov")) in ("2.5",)),
                     "mrst": m["mrst"], "mbs": m.get("mbs"),
                     "margin": round(imp / (2 if non_excl else 1) - 1, 4) if p_mkt is not None else None, "sel": rows})
     sur.sort(key=lambda x: (-x["w"], -x["ev"]))
-    return out, sur[:8]  # model ile piyasa MS olasılıkları arasında izin verilen en büyük ortalama fark
+    return out, sur
 
 
 def family(mk: str) -> str:
