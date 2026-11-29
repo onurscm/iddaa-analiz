@@ -91,8 +91,9 @@ def run_league(code, df, test_from):
                                   "AU2.5": [sm[(H + A) > 2.5].sum(), sm[(H + A) < 2.5].sum()]}
             if len(preds) != len(KAPPAS):
                 continue
-            s12 = odds_of(m, ["PSH", "PSD", "PSA"])
-            sou = odds_of(m, ["P>2.5", "P<2.5"])
+            # keskin görüş: Pinnacle; yoksa aynı anda toplanmış tüm sitelerin ortalaması
+            s12 = odds_of(m, ["PSH", "PSD", "PSA"]) or odds_of(m, ["AvgH", "AvgD", "AvgA"])
+            sou = odds_of(m, ["P>2.5", "P<2.5"]) or odds_of(m, ["Avg>2.5", "Avg<2.5"])
             rows.append({
                 "sharp": {"MS": s12, "AU2.5": sou},
                 "lg": code, "date": m["Date"].strftime("%Y-%m-%d"), "home": m["HomeTeam"], "away": m["AwayTeam"],
