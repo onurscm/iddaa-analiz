@@ -1,15 +1,16 @@
-"""Geriye dönük (walk-forward) test.
+"""Dürüst geriye dönük (walk-forward) test.
 
-Her lig için test döneminde her hafta, yalnızca o haftadan ÖNCEKİ maçlarla model yeniden
-kurulur ve o haftanın maçları tahmin edilir; geleceği görmek yoktur.
+Kurallar
+- Her hafta model yalnızca o haftadan ÖNCEKİ bilgiyle kurulur: geçmiş skorlar ve geçmiş
+  maçların kapanış oranları. Tahmin edilen maçın kapanış oranı karara asla girmez.
+- Bahis anındaki piyasa, bahsin oynandığı sitenin kendi oranıdır (Bet365; canlı sistemde
+  karşılığı iddaa). Model bu oranların marjı ayıklanmış haliyle harmanlanır.
+- Ayarlar (piyasa temelli güç ağırlığı κ, harman ağırlığı w, değer eşiği) dönemin ilk
+  %60'ında seçilir; sonuçlar hiç görülmemiş son %40'ta raporlanır.
+- Kapanış oranları yalnızca değerlendirmede kullanılır: CLV = bahis oranı × kapanıştaki
+  gerçek olasılık − 1. Pozitif CLV, getiriden çok daha az şansa bağlı bir avantaj göstergesidir.
 
-Ölçülenler:
-- Log loss / Brier: model, piyasa (Pinnacle kapanış, marjı ayıklanmış) ve harmanlar.
-- Değer bahsi simülasyonu: önerilen seçeneklere 1 birim yatırılsaydı getiri (ROI).
-  İddaa oranları uluslararası oranlardan düşük olduğu için oranlar iddaa benzeri
-  marja çekilerek de hesaplanır; asıl bakılması gereken o satırdır.
-
-Çıktı: data/backtest.json (arayüzdeki "Başarı" ekranı ve canlı ayarlar buradan okunur).
+Çıktı: data/backtest.json
 """
 from __future__ import annotations
 
@@ -22,133 +23,183 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from engine.markets import derive  # noqa: E402
-from engine.model import fit  # noqa: E402
+from engine.model import fit, score_matrix  # noqa: E402
 from engine.odds import blend, devig  # noqa: E402
+from engine.ratings import closing_implied, combine, fit_ratings  # noqa: E402
 
 HIST = Path("data/history")
-WEIGHTS = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 1.0]
+KAPPAS = [0.0, 0.5, 0.8, 1.0]          # piyasa temelli gücün ağırlığı (0 = yalnızca gol modeli)
+WEIGHTS = [0.0, 0.1, 0.2, 0.3, 0.5, 1.0]  # modelin bahis sitesi piyasasına karşı ağırlığı
 EV_THRESHOLDS = [0.02, 0.04, 0.06, 0.08, 0.10]
-IDDAA_MARGIN = 0.10  # 1X2 için yaklaşık iddaa kâr payı varsayımı
+IDDAA_MARGIN = {"MS": 0.10, "AU2.5": 0.08}
 WINDOW_DAYS = 3 * 365
+TUNE_FRAC = 0.6
+H, A = np.meshgrid(np.arange(11), np.arange(11), indexing="ij")
 
 
-def to_margin(odds: list[float], target: float) -> list[float]:
-    p = devig(odds)
-    if any(math.isnan(x) for x in p):
-        return [float("nan")] * len(odds)
-    # aynı olasılıklar, power yöntemiyle hedef marja şişirilmiş oranlar
+def odds_of(m, cols):
+    v = [m.get(c) for c in cols]
+    if any(x is None or pd.isna(x) or float(x) <= 1.0 for x in v):
+        return None
+    return [float(x) for x in v]
+
+
+def to_margin(odds, target):
     from scipy.optimize import brentq
+    p = devig(odds)
     try:
         k = brentq(lambda k: sum(x ** (1 / k) for x in p) - (1 + target), 1.0001, 5.0)
     except ValueError:
-        return [float("nan")] * len(odds)
+        return None
     return [1 / (x ** (1 / k)) for x in p]
 
 
-def ll(p: float) -> float:
-    return -math.log(max(p, 1e-9))
-
-
-def run_league(code: str, df: pd.DataFrame, test_from: pd.Timestamp) -> list[dict]:
+def run_league(code, df, test_from):
     rows = []
-    df = df.sort_values("Date")
+    df = df.sort_values("Date").reset_index(drop=True)
+    lam_h, lam_a, mask = closing_implied(df)
     test = df[df["Date"] >= test_from]
-    for week, chunk in test.groupby(test["Date"].dt.to_period("W")):
+    for _, chunk in test.groupby(test["Date"].dt.to_period("W")):
         start = chunk["Date"].min()
-        train = df[(df["Date"] < start) & (df["Date"] >= start - pd.Timedelta(days=WINDOW_DAYS))]
+        tr = (df["Date"] < start) & (df["Date"] >= start - pd.Timedelta(days=WINDOW_DAYS))
+        train = df[tr]
         if len(train) < 150:
             continue
         days = (start - train["Date"]).dt.days.to_numpy()
-        ht_ok = train[["HTHG", "HTAG"]].notna().all(axis=1)
-        params = fit(list(train["HomeTeam"]), list(train["AwayTeam"]),
-                     train["FTHG"].to_numpy(), train["FTAG"].to_numpy(), days,
-                     train.loc[ht_ok, "HTHG"].reindex(train.index).fillna(0).to_numpy(),
-                     train.loc[ht_ok, "HTAG"].reindex(train.index).fillna(0).to_numpy())
+        g = fit(list(train["HomeTeam"]), list(train["AwayTeam"]), train["FTHG"].to_numpy(), train["FTAG"].to_numpy(), days,
+                train["HTHG"].fillna(0).to_numpy(), train["HTAG"].fillna(0).to_numpy())
+        mm = tr.to_numpy() & mask
+        mk = None
+        if mm.sum() >= 150:
+            sub = df[mm]
+            mk = fit_ratings(list(sub["HomeTeam"]), list(sub["AwayTeam"]), lam_h[mm], lam_a[mm],
+                             (start - sub["Date"]).dt.days.to_numpy(), base=g)
         for _, m in chunk.iterrows():
-            lh, la = params.rates(m["HomeTeam"], m["AwayTeam"])
-            pr = derive(lh, la, params.rho, params.ht_share)
-            res = 0 if m["FTHG"] > m["FTAG"] else 1 if m["FTHG"] == m["FTAG"] else 2
-            ou = 1 if m["FTHG"] + m["FTAG"] > 2.5 else 0
-            mk = [m.get("PSCH"), m.get("PSCD"), m.get("PSCA")]
-            if any(pd.isna(x) for x in mk):
-                mk = [m.get("AvgCH"), m.get("AvgCD"), m.get("AvgCA")]
-            bet = [m.get("B365H"), m.get("B365D"), m.get("B365A")]
-            mou = [m.get("PC>2.5"), m.get("PC<2.5")]
-            bou = [m.get("B365>2.5"), m.get("B365<2.5")]
+            b12 = odds_of(m, ["B365H", "B365D", "B365A"])
+            bou = odds_of(m, ["B365>2.5", "B365<2.5"])
+            c12 = odds_of(m, ["PSCH", "PSCD", "PSCA"]) or odds_of(m, ["AvgCH", "AvgCD", "AvgCA"])
+            cou = odds_of(m, ["PC>2.5", "PC<2.5"]) or odds_of(m, ["AvgC>2.5", "AvgC<2.5"])
+            if not b12:
+                continue
+            preds = {}
+            for kp in KAPPAS:
+                lam = combine(g, mk, m["HomeTeam"], m["AwayTeam"], kp)
+                if lam is None:
+                    break
+                sm = score_matrix(lam[0], lam[1], g.rho)
+                preds[str(kp)] = {"MS": [sm[H > A].sum(), sm[H == A].sum(), sm[H < A].sum()],
+                                  "AU2.5": [sm[(H + A) > 2.5].sum(), sm[(H + A) < 2.5].sum()]}
+            if len(preds) != len(KAPPAS):
+                continue
             rows.append({
                 "lg": code, "date": m["Date"].strftime("%Y-%m-%d"), "home": m["HomeTeam"], "away": m["AwayTeam"],
-                "res": res, "ou": ou, "rel": params.reliability(m["HomeTeam"], m["AwayTeam"]),
-                "p1x2": [pr["MS|1"], pr["MS|X"], pr["MS|2"]], "pou": [pr["AU2.5|U"], pr["AU2.5|A"]],
-                "mk1x2": None if any(pd.isna(x) for x in mk) else [float(x) for x in mk],
-                "bet1x2": None if any(pd.isna(x) for x in bet) else [float(x) for x in bet],
-                "mkou": None if any(pd.isna(x) for x in mou) else [float(x) for x in mou],
-                "betou": None if any(pd.isna(x) for x in bou) else [float(x) for x in bou],
+                "y": {"MS": 0 if m["FTHG"] > m["FTAG"] else 1 if m["FTHG"] == m["FTAG"] else 2,
+                      "AU2.5": 0 if m["FTHG"] + m["FTAG"] > 2.5 else 1},
+                "pred": preds, "bet": {"MS": b12, "AU2.5": bou}, "close": {"MS": c12, "AU2.5": cou},
             })
     return rows
 
 
-def evaluate(rows: list[dict]) -> dict:
-    out = {"n": len(rows)}
-    for mkt, pkey, mkey, bkey, ykey in (("MS", "p1x2", "mk1x2", "bet1x2", "res"), ("AU2.5", "pou", "mkou", "betou", "ou")):
-        rs = [r for r in rows if r[mkey] and r[bkey]]
-        if len(rs) < 100:
+def ll(p):
+    return -math.log(max(p, 1e-9))
+
+
+def score_set(rows, mkt, kp, w):
+    return float(np.mean([ll(blend(r["pred"][kp][mkt], devig(r["bet"][mkt]), w)[r["y"][mkt]]) for r in rows]))
+
+
+def simulate(rows, mkt, kp, w, th, iddaa):
+    n = won = 0
+    profit = clv = 0.0
+    picks = []
+    for r in rows:
+        bet = r["bet"][mkt]
+        odds = to_margin(bet, IDDAA_MARGIN[mkt]) if iddaa else bet
+        if odds is None:
             continue
-        sec = {"n": len(rs), "logloss": {}}
-        for r in rs:
-            r["_mp"] = devig(r[mkey])
-        rs = [r for r in rs if not any(math.isnan(x) for x in r["_mp"]) and min(r[bkey]) > 1.0]
-        for w in WEIGHTS:
-            sec["logloss"][str(w)] = float(np.mean([ll(blend(r[pkey], r["_mp"], w)[r[ykey] if mkt == "MS" else (0 if r[ykey] else 1)]) for r in rs]))
-        best_w = min(WEIGHTS[:-1], key=lambda w: sec["logloss"][str(w)])  # 1.0 = saf model, harman dışı
-        sec["best_w"] = best_w
-        sec["model_vs_market"] = sec["logloss"]["1.0"] - sec["logloss"]["0.0"]
-        sims = {}
-        for odds_kind in ("b365", "iddaa"):
-            for th in EV_THRESHOLDS:
-                n = won = 0
-                profit = 0.0
-                for r in rs:
-                    p = blend(r[pkey], r["_mp"], best_w)
-                    odds = r[bkey] if odds_kind == "b365" else to_margin(r[bkey], IDDAA_MARGIN if mkt == "MS" else 0.08)
-                    y = r[ykey] if mkt == "MS" else (0 if r[ykey] else 1)
-                    for k, (pk, o) in enumerate(zip(p, odds)):
-                        if math.isnan(o) or pk < 0.25:
-                            continue
-                        if pk * o - 1 >= th:
-                            n += 1
-                            if k == y:
-                                won += 1
-                                profit += o - 1
-                            else:
-                                profit -= 1
-                sims[f"{odds_kind}@{th}"] = {"bets": n, "hit": won / n if n else None, "roi": profit / n if n else None}
-        sec["value_sim"] = sims
+        p = blend(r["pred"][kp][mkt], devig(bet), w)
+        close = devig(r["close"][mkt]) if r["close"][mkt] else None
+        for k, (pk, o) in enumerate(zip(p, odds)):
+            if pk < 0.25 or pk * o - 1 < th:
+                continue
+            n += 1
+            hit = k == r["y"][mkt]
+            won += hit
+            profit += (o - 1) if hit else -1
+            if close:
+                clv += o * close[k] - 1
+            picks.append({"d": r["date"], "lg": r["lg"], "h": r["home"], "a": r["away"], "m": mkt, "k": k,
+                          "o": round(o, 2), "p": round(pk, 3), "win": bool(hit)})
+    return {"bets": n, "hit": won / n if n else None, "roi": profit / n if n else None,
+            "clv": clv / n if n else None}, picks
+
+
+def evaluate(rows):
+    rows = sorted(rows, key=lambda r: r["date"])
+    cut = int(len(rows) * TUNE_FRAC)
+    tune, test = rows[:cut], rows[cut:]
+    out = {"n": len(rows), "tune_until": tune[-1]["date"] if tune else None, "test_from": test[0]["date"] if test else None}
+    all_picks = []
+    for mkt in ("MS", "AU2.5"):
+        tr = [r for r in tune if r["bet"][mkt]]
+        te = [r for r in test if r["bet"][mkt]]
+        if len(tr) < 200 or len(te) < 100:
+            continue
+        grid = {(kp, w): score_set(tr, mkt, str(kp), w) for kp in KAPPAS for w in WEIGHTS}
+        kp, w = min(grid, key=grid.get)
+        kp_s = str(kp)
+        # değer eşiği: ayar döneminde iddaa-benzeri oranlarla en iyi getiri (en az 30 bahis)
+        th_res = {th: simulate(tr, mkt, kp_s, w, th, True)[0] for th in EV_THRESHOLDS}
+        ok = {th: v for th, v in th_res.items() if v["bets"] >= 30 and v["roi"] is not None}
+        th = max(ok, key=lambda t: ok[t]["roi"]) if ok and w > 0 else None
+        sec = {
+            "n_tune": len(tr), "n_test": len(te), "kappa": kp, "w": w, "threshold": th,
+            "logloss_test": {
+                "piyasa": score_set(te, mkt, kp_s, 0.0),
+                "model": score_set(te, mkt, kp_s, 1.0),
+                "gol_modeli": score_set(te, mkt, "0.0", 1.0),
+                "harman": score_set(te, mkt, kp_s, w),
+            },
+            "test_sim": {},
+        }
+        for t in EV_THRESHOLDS:
+            r_i, picks = simulate(te, mkt, kp_s, max(w, 0.0), t, True)
+            r_b, _ = simulate(te, mkt, kp_s, max(w, 0.0), t, False)
+            sec["test_sim"][str(t)] = {"iddaa": r_i, "b365": r_b}
+            if th is not None and t == th:
+                all_picks += picks
+        sec["model_beats_market"] = sec["logloss_test"]["model"] < sec["logloss_test"]["piyasa"]
         out[mkt] = sec
-    return out
+    return out, all_picks
 
 
-def main() -> None:
-    all_rows = []
-    per = {}
+def main():
+    rows, per = [], {}
     for f in sorted(HIST.glob("*.csv")):
         df = pd.read_csv(f, parse_dates=["Date"])
         if len(df) < 600:
             continue
-        test_from = df["Date"].max() - pd.Timedelta(days=420)  # yaklaşık son bir buçuk sezon
-        rows = run_league(f.stem, df, test_from)
-        per[f.stem] = evaluate(rows)
-        all_rows += rows
-        ms = per[f.stem].get("MS", {})
-        print(f"{f.stem:4s} {len(rows):5d} maç  w*={ms.get('best_w')}  model-piyasa Δlogloss={ms.get('model_vs_market', float('nan')):+.4f}", flush=True)
-    overall = evaluate(all_rows)
-    recent = sorted(all_rows, key=lambda r: r["date"])[-400:]
-    for r in recent:
-        r.pop("_mp", None)
-    report = {"overall": overall, "leagues": per, "iddaa_margin_assumption": IDDAA_MARGIN, "recent": recent}
+        test_from = df["Date"].max() - pd.Timedelta(days=540)
+        r = run_league(f.stem, df, test_from)
+        rows += r
+        print(f"{f.stem:4s} {len(r):5d} maç", flush=True)
+    overall, picks = evaluate(rows)
+    for code in sorted({r["lg"] for r in rows}):
+        per[code], _ = evaluate([r for r in rows if r["lg"] == code])
     Path("data").mkdir(exist_ok=True)
-    Path("data/backtest.json").write_text(json.dumps(report, ensure_ascii=False))
-    print(json.dumps({k: v for k, v in overall.items()}, ensure_ascii=False, indent=1)[:4000])
+    Path("data/backtest.json").write_text(json.dumps({
+        "overall": overall, "leagues": per, "iddaa_margin": IDDAA_MARGIN,
+        "recent_picks": sorted(picks, key=lambda p: p["d"])[-300:],
+    }, ensure_ascii=False))
+    for mkt in ("MS", "AU2.5"):
+        s = overall.get(mkt)
+        if not s:
+            continue
+        print(f"\n== {mkt}: κ={s['kappa']} w={s['w']} eşik={s['threshold']} | test {s['n_test']} maç")
+        print("  log loss:", {k: round(v, 4) for k, v in s["logloss_test"].items()})
+        for t, v in s["test_sim"].items():
+            i = v["iddaa"]
+            print(f"  değer≥{t}: {i['bets']} bahis, isabet {i['hit'] and round(i['hit'], 3)}, ROI(iddaa) {i['roi'] and round(i['roi'], 4)}, CLV {i['clv'] and round(i['clv'], 4)}")
 
 
 if __name__ == "__main__":

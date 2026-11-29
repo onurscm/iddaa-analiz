@@ -26,8 +26,11 @@ LEAGUES = {
     "SC0": "İskoçya Premiership", "G1": "Yunanistan Süper Lig",
 }
 KEEP = ["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "HTHG", "HTAG",
-        "PSCH", "PSCD", "PSCA", "B365H", "B365D", "B365A",
-        "PC>2.5", "PC<2.5", "B365>2.5", "B365<2.5", "AvgCH", "AvgCD", "AvgCA"]
+        # bahis anı (maçtan ~2 gün önce toplanan) oranlar
+        "B365H", "B365D", "B365A", "B365>2.5", "B365<2.5", "PSH", "PSD", "PSA", "P>2.5", "P<2.5",
+        "AvgH", "AvgD", "AvgA", "Avg>2.5", "Avg<2.5",
+        # kapanış oranları (yalnızca geçmiş maçların gücünü ölçmek ve değerlendirme için)
+        "PSCH", "PSCD", "PSCA", "PC>2.5", "PC<2.5", "AvgCH", "AvgCD", "AvgCA", "AvgC>2.5", "AvgC<2.5"]
 
 
 def seasons(n: int) -> list[str]:

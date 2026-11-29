@@ -29,4 +29,4 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/backtest.json
           git commit -m "Haftalık geriye dönük test sonucu" || echo "değişiklik yok"
-          git push
+          git pull --rebase origin main && git push

@@ -6,16 +6,18 @@ import re
 import unicodedata
 
 # bilyoner lig adındaki anahtar kelimeler → football-data lig kodu
+# bilyoner lig adı (normalize edilmiş, TAM eşleşme) → football-data lig kodu.
+# Tam eşleşme şart: "İngiltere Premier Lig 2" (U21) asla Premier Lig sayılmamalı.
 LEAGUE_PATTERNS = [
-    (r"t[üu]rkiye.*s[üu]per", "T1"),
-    (r"ingiltere.*premier", "E0"), (r"ingiltere.*championship", "E1"), (r"ingiltere.*(lig 1|league one)", "E2"),
-    (r"ispanya.*(la liga 2|segunda|2\. lig)", "SP2"), (r"ispanya.*(la liga|1\. lig|laliga)", "SP1"),
-    (r"almanya.*(2\. bundesliga|2\. lig)", "D2"), (r"almanya.*bundesliga", "D1"),
-    (r"italya.*serie b", "I2"), (r"italya.*serie a", "I1"),
-    (r"fransa.*(ligue 2|2\. lig)", "F2"), (r"fransa.*(ligue 1|1\. lig)", "F1"),
-    (r"hollanda.*(eredivisie|1\. lig)", "N1"), (r"bel[çc]ika.*(pro|1\. lig|jupiler)", "B1"),
-    (r"portekiz.*(liga|1\. lig|premier)", "P1"), (r"[ıi]sko[çc]ya.*premiership", "SC0"),
-    (r"yunanistan.*(s[üu]per|1\. lig)", "G1"),
+    (r"turkiye super lig", "T1"),
+    (r"ingiltere premier lig", "E0"), (r"ingiltere championship", "E1"), (r"ingiltere (lig 1|league one)", "E2"),
+    (r"ispanya la liga", "SP1"), (r"ispanya la liga 2", "SP2"),
+    (r"almanya bundesliga", "D1"), (r"almanya 2\. bundesliga", "D2"),
+    (r"italya serie a", "I1"), (r"italya serie b", "I2"),
+    (r"fransa ligue 1", "F1"), (r"fransa ligue 2", "F2"),
+    (r"hollanda eredivisie", "N1"), (r"belcika pro lig", "B1"),
+    (r"portekiz (premier lig|liga portugal|1\. lig)", "P1"), (r"iskocya premiership", "SC0"),
+    (r"yunanistan super ligi?", "G1"),
 ]
 
 # Türkçe dışadlar ve kısaltmalar → İngilizce kaynak adı (gerektikçe genişletilir)
@@ -56,7 +58,7 @@ def norm(s: str) -> str:
 def league_code(name: str) -> str | None:
     n = norm(name)
     for pat, code in LEAGUE_PATTERNS:
-        if re.search(pat, n):
+        if re.fullmatch(pat, n):
             return code
     return None
 
