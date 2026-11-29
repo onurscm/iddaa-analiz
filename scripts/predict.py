@@ -21,6 +21,7 @@ from engine.markets import derive  # noqa: E402
 from engine.model import fit  # noqa: E402
 from engine.names import league_code, match_team  # noqa: E402
 from engine.odds import blend, devig, kelly, margin  # noqa: E402
+from engine.ratings import closing_implied, combine, fit_ratings  # noqa: E402
 
 HIST = Path("data/history")
 OUT = Path("site/data/predictions.json")
@@ -31,10 +32,12 @@ LEAGUE_NAMES = {
     "SC0": "İskoçya Premiership", "G1": "Yunanistan Süper Lig",
 }
 # Pazar ailesine göre model ağırlığı (backtest yoksa varsayılan)
-DEFAULT_W = {"MS": 0.25, "AU": 0.3, "default": 0.25}
-MIN_EV = 0.05
+DEFAULT_W = {"MS": 0.0, "AU": 0.0, "default": 0.0}  # test sonucu gelene kadar yalnızca piyasa
+MIN_EV = 0.0
 MIN_P = 0.25
 MIN_REL = 0.6
+EXPECTED_SELS = {"MS": {"1", "X", "2"}, "IY": {"1", "X", "2"}, "2Y": {"1", "X", "2"}, "KG": {"VAR", "YOK"},
+                 "IYKG": {"VAR", "YOK"}, "TC": {"TEK", "CIFT"}, "TG": {"0-1", "2-3", "4-5", "6+"}, "AU": {"A", "U"}}
 MAX_DISAGREE = 0.12  # model ile piyasa MS olasılıkları arasında izin verilen en büyük ortalama fark
 
 
@@ -46,22 +49,29 @@ def family(mk: str) -> str:
     return "default"
 
 
-def load_weights() -> tuple[dict, float, dict]:
+def load_weights() -> tuple[dict, float, dict, float]:
+    """Geriye dönük testin seçtiği ağırlıklar. Model piyasayı geçemediyse ağırlık 0 kalır."""
     w = dict(DEFAULT_W)
-    th = MIN_EV
+    kappa = 1.0
     summary = {}
     f = Path("data/backtest.json")
     if f.exists():
         bt = json.loads(f.read_text())
         o = bt.get("overall", {})
         if "MS" in o:
-            w["MS"] = o["MS"]["best_w"]
+            w["MS"] = float(o["MS"].get("w", 0.0))
         if "AU2.5" in o:
-            w["AU"] = o["AU2.5"]["best_w"]
-        w["default"] = (w["MS"] + w["AU"]) / 2
-        summary = {k: {"n": v.get("n"), "best_w": v.get("best_w"), "model_vs_market": v.get("model_vs_market"),
-                       "value_sim": v.get("value_sim")} for k, v in o.items() if isinstance(v, dict)}
-    return w, th, summary
+            w["AU"] = float(o["AU2.5"].get("w", 0.0))
+            kappa = float(o["AU2.5"].get("kappa", 1.0))
+        w["default"] = min(w["MS"], w["AU"])
+        summary = {"n": o.get("n"), "test_from": o.get("test_from")}
+        for k in ("MS", "AU2.5"):
+            if k in o:
+                v = o[k]
+                summary[k] = {"n_test": v.get("n_test"), "w": v.get("w"), "kappa": v.get("kappa"),
+                              "logloss": v.get("logloss_test"), "beats": v.get("model_beats_market"),
+                              "sharp": {t: x.get("iddaa") for t, x in (v.get("sharp_sim") or {}).items()}}
+    return w, MIN_EV, summary, kappa
 
 
 def fit_leagues(codes: set[str], now: pd.Timestamp) -> dict:
@@ -77,8 +87,15 @@ def fit_leagues(codes: set[str], now: pd.Timestamp) -> dict:
         days = (now - df["Date"]).dt.days.clip(lower=0).to_numpy()
         p = fit(list(df["HomeTeam"]), list(df["AwayTeam"]), df["FTHG"].to_numpy(), df["FTAG"].to_numpy(), days,
                 df["HTHG"].fillna(0).to_numpy(), df["HTAG"].fillna(0).to_numpy())
+        df = df.reset_index(drop=True)
+        lh, la, mask = closing_implied(df)
+        mk = None
+        if mask.sum() >= 150:
+            sub = df[mask]
+            mk = fit_ratings(list(sub["HomeTeam"]), list(sub["AwayTeam"]), lh[mask], la[mask],
+                             (now - sub["Date"]).dt.days.clip(lower=0).to_numpy(), base=p)
         recent = df[df["Date"] >= now - pd.Timedelta(days=400)]
-        models[code] = {"params": p, "teams": sorted(set(recent["HomeTeam"]) | set(recent["AwayTeam"]))}
+        models[code] = {"params": p, "market": mk, "teams": sorted(set(recent["HomeTeam"]) | set(recent["AwayTeam"]))}
     return models
 
 
@@ -97,7 +114,7 @@ def form(df_cache: dict, code: str, team: str, n: int = 5) -> list[str]:
 def main() -> None:
     src = json.loads(Path("data/odds.json").read_text())
     now = pd.Timestamp(datetime.now(timezone.utc)).tz_localize(None)
-    weights, min_ev, bt_summary = load_weights()
+    weights, min_ev, bt_summary, kappa = load_weights()
     events = src["events"]
     for e in events:
         e["_code"] = league_code(e.get("league", ""))
@@ -116,7 +133,7 @@ def main() -> None:
             a, as_ = match_team(e["away"], mdl["teams"])
             if h and a and h != a and min(hs, as_) >= 0.8:
                 p = mdl["params"]
-                lh, la = p.rates(h, a)
+                lh, la = combine(p, mdl["market"], h, a, kappa)
                 probs_model = derive(lh, la, p.rho, p.ht_share)
                 rel = p.reliability(h, a)
                 mapping = {"home": h, "away": a, "score": round(min(hs, as_), 2), "xg": [round(lh, 2), round(la, 2)]}
@@ -140,7 +157,15 @@ def main() -> None:
             status = "az-veri"
 
         markets = []
+        # MS'in marjı ayıklanmış olasılıkları: ÇŞ gibi türev pazarlar buradan hesaplanır
+        ms_fair = None
+        if "MS" in groups and all(k in groups["MS"] for k in ("1", "X", "2")):
+            d = devig([groups["MS"][k] for k in ("1", "X", "2")])
+            ms_fair = dict(zip(("1", "X", "2"), d))
         for mk, sel_odds in groups.items():
+            need = EXPECTED_SELS.get(mk) or (EXPECTED_SELS["AU"] if mk.startswith(("AU", "IYAU", "EVAU", "DEPAU")) else None)
+            if mk != "CS" and need and set(sel_odds) != need:
+                continue  # bültende eksik listelenen pazar: olasılık hesaplanamaz
             sels = list(sel_odds)
             odds = [sel_odds[s] for s in sels]
             p_mod = [probs_model.get(f"{mk}|{s}") for s in sels] if probs_model else [None] * len(sels)
@@ -149,7 +174,12 @@ def main() -> None:
             total = 2.0 if mk == "CS" else 1.0
             if mk == "SKOR" and "DIGER" not in sel_odds:
                 total = sum(x for x in p_mod if x is not None) if all(x is not None for x in p_mod) else min(1.0, sum(1 / o for o in odds) / 1.25)
-            p_mkt = devig(odds, total) if len(odds) >= 2 else [1 / odds[0]]
+            if mk == "CS":
+                if not ms_fair:
+                    continue
+                p_mkt = [sum(ms_fair[c] for c in s_) for s_ in sels]  # 1X = 1 + X
+            else:
+                p_mkt = devig(odds, total) if len(odds) >= 2 else [1 / odds[0]]
             if any(math.isnan(x) for x in p_mkt):
                 continue
             have_model = all(x is not None for x in p_mod) and len(sels) >= 2
@@ -164,7 +194,7 @@ def main() -> None:
                 ev = pf * o - 1
                 rows.append({"s": s, "o": o, "pm": round(pk, 4), "pd": None if pm is None else round(pm, 4),
                              "p": round(pf, 4), "ev": round(ev, 4)})
-                if have_model and status == "model" and w > 0 and ev >= min_ev and pf >= MIN_P:
+                if have_model and status == "model" and w > 0 and ev > min_ev and pf >= MIN_P:
                     picks.append({"id": e["id"], "m": mk, "s": s, "o": o, "p": round(pf, 4), "ev": round(ev, 4),
                                   "k": round(kelly(pf, o), 4)})
             markets.append({"m": mk, "margin": round(margin(odds, 2.0 if mk == "CS" else 1.0), 4) if mk != "SKOR" or "DIGER" in sel_odds else None,
@@ -185,7 +215,7 @@ def main() -> None:
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "odds_fetched_at": src.get("fetched_at"), "source": src.get("source", "bilyoner"),
         "demo": bool(src.get("demo")),
-        "settings": {"weights": weights, "min_ev": min_ev, "min_p": MIN_P},
+        "settings": {"weights": weights, "kappa": kappa, "min_ev": min_ev, "min_p": MIN_P},
         "backtest": bt_summary, "events": out_events, "picks": picks,
     }, ensure_ascii=False, separators=(",", ":")))
     print(f"{len(out_events)} maç, {sum(1 for e in out_events if e['status'] == 'model')} modelli, {len(picks)} öneri")

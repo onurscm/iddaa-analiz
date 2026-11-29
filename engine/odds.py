@@ -7,26 +7,30 @@ from scipy.optimize import brentq
 
 
 def devig(odds: list[float], total: float = 1.0) -> list[float]:
-    """Kâr payını 'power' yöntemiyle ayıklar: Σ (1/o_i)^k = 1 olacak k bulunur.
+    """Kâr payını Shin yöntemiyle ayıklar.
 
-    Basit orantılamaya göre favori–sürpriz yanlılığını daha iyi düzeltir; bahis şirketleri
-    marjı çoğunlukla düşük olasılıklı seçeneklere yükler.
+    Shin (1993), bahis şirketinin içeriden bilgili oyunculara karşı korunmak için marjı
+    düşük olasılıklı seçeneklere daha çok yüklediğini varsayar. Basit orantılamadan daha
+    isabetlidir ve iddaa'daki gibi yüksek (%15–25) marjlarda 'power' yöntemi kadar uç
+    sonuçlar vermez.
     total: seçeneklerin olasılık toplamı. Birbirini dışlamayan pazarlarda 1'den büyüktür
-    (Çifte Şans'ta her sonuç iki seçenekte yer aldığı için toplam 2'dir).
+    (Çifte Şans'ta 2); bu durumda orantılı ayıklanır.
     """
     q = [1.0 / o for o in odds if o and o > 1.0]
     if len(q) != len(odds) or len(q) < 2:
         return [float("nan")] * len(odds)
     s = sum(q)
-    if total != 1.0:  # birbirini dışlamayan pazar: power yöntemi tanımsız, orantılı ayıkla
+    if total != 1.0 or s <= 1.0:
         return [x * total / s for x in q]
-    if s <= total:  # marj yok ya da negatif (nadir): orantılı normalize
-        return [x * total / s for x in q]
+
+    def ps(z: float) -> list[float]:
+        return [(math.sqrt(z * z + 4 * (1 - z) * x * x / s) - z) / (2 * (1 - z)) for x in q]
+
     try:
-        k = brentq(lambda k: sum(x ** k for x in q) - total, 1.0, 500.0)
-    except ValueError:  # çok düşük oranlı (≈1.01) uç durumlarda orantılı yönteme düş
-        return [x * total / s for x in q]
-    return [x ** k for x in q]
+        z = brentq(lambda z: sum(ps(z)) - 1.0, 0.0, 0.99)
+    except ValueError:
+        return [x / s for x in q]
+    return ps(z)
 
 
 def margin(odds: list[float], total: float = 1.0) -> float:

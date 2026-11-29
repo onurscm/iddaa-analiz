@@ -49,7 +49,7 @@ def test_market_consistency():
 
 def test_devig_and_kelly():
     p = devig([1.80, 3.60, 4.20]); assert abs(sum(p) - 1) < 1e-9 and p[0] > p[1] > p[2]
-    # favori, orantılı yönteme göre daha az indirim almalı
+    # favori, orantılı yönteme göre daha az indirim almalı (Shin)
     q = [1/1.8, 1/3.6, 1/4.2]; prop = [x/sum(q) for x in q]
     assert p[0] > prop[0]
     b = blend([0.5, 0.3, 0.2], [0.4, 0.3, 0.3], 0.3); assert abs(sum(b) - 1) < 1e-9

@@ -74,7 +74,7 @@ const store = {
 let D = null;
 let byId = new Map();
 let pickKey = new Set();
-const S = { tab: store.get('tab', 'picks'), day: 'all', slip: store.get('slip', []), stake: store.get('stake', 100) };
+const S = { tab: store.get('tab', 'picks'), day: 'all', slip: store.get('slip', []), stake: store.get('stake', 100), minOdd: store.get('minOdd', 1.5) };
 
 /* ---------- veri ---------- */
 async function load(manual) {
@@ -115,12 +115,12 @@ const upcoming = () => D.events.filter(e => new Date(e.kickoff) > Date.now() - 1
 const inDay = e => S.day === 'all' || dayKey(e.kickoff) === S.day;
 
 /* ---------- çizim ---------- */
-const TITLES = { picks: 'Öneriler', matches: 'Maçlar', record: 'Başarı', slip: 'Kupon' };
+const TITLES = { picks: 'En Olası', matches: 'Maçlar', record: 'Başarı', slip: 'Kupon' };
 function render(animate) {
   if (!D) return;
   $('#title').textContent = TITLES[S.tab];
   $('#updated').textContent = D.demo ? 'Örnek veri' : `Oranlar ${ago(D.odds_fetched_at || D.generated_at)}`;
-  $('#banner').innerHTML = D.demo ? `<div class="banner"><b>Örnek veri.</b> Bu ekran tasarım için üretilmiş sahte maç ve oranları gösteriyor. bilyoner bağlantısı kurulunca gerçek bülten gelecek.</div>` : '';
+  $('#banner').innerHTML = D.demo ? `<div class="banner"><b>Örnek veri.</b> Bu ekran tasarım için üretilmiş sahte maç ve oranları gösteriyor.</div>` : '';
   $$('.tab').forEach(t => t.setAttribute('aria-current', t.dataset.tab === S.tab ? 'page' : 'false'));
   $$('.view').forEach(v => v.hidden = v.dataset.view !== (S.tab === 'slip' ? 'record' : S.tab));
   $('#days').hidden = !(S.tab === 'picks' || S.tab === 'matches');
@@ -137,50 +137,67 @@ function renderDays() {
   const ev = upcoming();
   const keys = [...new Set(ev.map(e => dayKey(e.kickoff)))].sort();
   if (S.day !== 'all' && !keys.includes(S.day)) S.day = 'all';
-  const cnt = k => S.tab === 'picks' ? D.picks.filter(p => byId.has(p.id) && (k === 'all' || dayKey(byId.get(p.id).kickoff) === k)).length : ev.filter(e => k === 'all' || dayKey(e.kickoff) === k).length;
+  const cnt = k => ev.filter(e => k === 'all' || dayKey(e.kickoff) === k).length;
   $('#days').innerHTML = ['all', ...keys].map(k => `<button class="chip" role="tab" data-day="${k}" aria-selected="${S.day === k}">${k === 'all' ? 'Tümü' : dayLabel(k)}<small class="num">${cnt(k)}</small></button>`).join('');
 }
 
 function inSlip(id, m, s) { return S.slip.some(x => x.id === id && x.m === m && x.s === s); }
 
+/* En olası seçimler: her maçtan, en düşük oran filtresini geçen ve olasılığı en yüksek seçim */
+const PICK_MARKETS = mk => mk === 'MS' || mk === 'CS' || /^AU\d/.test(mk) || mk === 'KG' || mk === 'TG' || mk === 'IY' || /^IYAU/.test(mk);
+function bestPick(e) {
+  let best = null;
+  for (const m of e.markets) {
+    if (!PICK_MARKETS(m.m)) continue;
+    for (const x of m.sel) {
+      if (x.o < S.minOdd) continue;
+      if (!best || x.p > best.p || (x.p === best.p && x.ev > best.ev)) best = { id: e.id, m: m.m, s: x.s, o: x.o, p: x.p, ev: x.ev, margin: m.margin, model: x.pd != null };
+    }
+  }
+  return best;
+}
 function vPicks() {
-  const picks = D.picks.filter(p => byId.has(p.id) && inDay(byId.get(p.id)) && new Date(byId.get(p.id).kickoff) > Date.now());
   const el = $('#view-picks');
+  const evs = upcoming().filter(inDay).filter(e => new Date(e.kickoff) > Date.now());
+  const picks = evs.map(bestPick).filter(Boolean).sort((a, b) => b.p - a.p);
+  const filt = [1.3, 1.5, 1.8, 2.0].map(v => `<button class="chip" data-minodd="${v}" aria-selected="${S.minOdd === v}">Oran ≥ ${nf(v)}</button>`).join('');
   if (!picks.length) {
-    el.innerHTML = `<div class="empty"><h3>Şu an değerli seçenek yok</h3><p>Model, oranın gerçek olasılığa göre yüksek kaldığı bir seçenek bulamadı. Bu iyi fiyatlanmış bir bülten demek; zorla öneri üretilmez.</p></div>${slipHint()}`;
+    el.innerHTML = `<div class="chips" style="margin:0">${filt}</div><div class="empty"><h3>Bu filtreye uyan seçim yok</h3><p>Oran filtresini düşürmeyi ya da başka bir günü seçmeyi deneyin.</p></div>`;
     return;
   }
-  const avgEv = picks.reduce((a, p) => a + p.ev, 0) / picks.length;
-  const avgP = picks.reduce((a, p) => a + p.p, 0) / picks.length;
-  const top = picks.slice(0, 40);
+  const top = picks.slice(0, 60);
+  const avgP = top.reduce((a, p) => a + p.p, 0) / top.length;
+  const avgLoss = top.reduce((a, p) => a + p.ev, 0) / top.length;
   el.innerHTML = `
+    <div class="chips" style="margin:0">${filt}</div>
     <dl class="summary">
-      <div class="stat"><dt>Öneri</dt><dd class="num">${picks.length}</dd></div>
-      <div class="stat"><dt>Ort. değer</dt><dd class="num" style="color:var(--pos)">${sgn(avgEv, 1)}</dd></div>
+      <div class="stat"><dt>Seçim</dt><dd class="num">${top.length}</dd></div>
       <div class="stat"><dt>Ort. olasılık</dt><dd class="num">${pct(avgP)}</dd></div>
+      <div class="stat"><dt>100 ₺'de ort.</dt><dd class="num" style="color:${avgLoss >= 0 ? 'var(--pos)' : 'var(--neg)'}">${avgLoss >= 0 ? '+' : '−'}${nf(Math.abs(avgLoss * 100), 1)} ₺</dd></div>
     </dl>
     <div class="group">
-      <div class="group-head"><h2>Değere göre sıralı</h2><span>Oran × olasılık</span></div>
+      <div class="group-head"><h2>Olasılığa göre sıralı</h2><span>maç başına bir seçim</span></div>
       <div class="list">${top.map(pickRow).join('')}</div>
     </div>
-    <p class="note"><b>Nasıl okunur?</b> Yeşil çubuk tahmin edilen olasılık, siyah çizgi oranın ima ettiği olasılık (1 ÷ oran). Çubuk çizgiyi ne kadar geçerse değer o kadar yüksek. Kasa önerisi çeyrek Kelly'dir ve en fazla %2 ile sınırlıdır.</p>`;
+    <p class="note"><b>Nasıl okunur?</b> Yüzde, seçimin tutma olasılığı; iddaa'nın kâr payı ayıklanarak hesaplanır. "100 ₺'de" satırı, bu seçimi çok kez oynasaydınız 100 ₺ başına ortalama ne kadar kazanıp kaybedeceğinizi gösterir. Geriye dönük testlerde model piyasayı geçemediği için olasılıklar ağırlıklı olarak piyasadan gelir; çoğu seçimde bu değer eksidir.</p>`;
 }
 function pickRow(p) {
   const e = byId.get(p.id);
   const implied = 1 / p.o;
   const on = inSlip(p.id, p.m, p.s);
+  const v = p.ev > 0;
   return `<div class="pick" data-open="${esc(e.id)}" role="button" tabindex="0">
     <div style="min-width:0">
-      <div class="what">${esc(shortPick(p.m, p.s))}</div>
+      <div class="what">${esc(shortPick(p.m, p.s))}${v ? ' <span class="tag pos" style="vertical-align:2px">değer</span>' : ''}</div>
       <div class="who">${hhmm(e.kickoff)} · ${esc(e.home)} – ${esc(e.away)}</div>
     </div>
     <div class="right" style="display:flex;align-items:center;gap:12px">
-      <div><div class="o num">${nf(p.o)}</div><div class="ev num">${sgn(p.ev, 1)}</div></div>
+      <div><div class="o num">${nf(p.o)}</div><div class="ev num" style="color:${v ? 'var(--pos)' : 'var(--ink-3)'}">${pct(p.p)}</div></div>
       <button class="add" data-add="${esc(p.id)}|${esc(p.m)}|${esc(p.s)}" aria-pressed="${on}" aria-label="Kupona ekle">${on ? '✓' : '+'}</button>
     </div>
     <div class="meter">
-      <div class="track"><span class="fill" style="transform:scaleX(${p.p.toFixed(3)})"></span><span class="mk" style="left:calc(${(implied * 100).toFixed(1)}% - 1px)"></span></div>
-      <small class="num">${pct(p.p)} · kasa ${pct(p.k, 1)}${e.mbs ? ` · MBS ${e.mbs}` : ''}</small>
+      <div class="track"><span class="fill" style="transform:scaleX(${p.p.toFixed(3)});background:${v ? 'var(--pos)' : 'var(--accent)'}"></span><span class="mk" style="left:calc(${(implied * 100).toFixed(1)}% - 1px)"></span></div>
+      <small class="num">100 ₺'de ${p.ev >= 0 ? '+' : '−'}${nf(Math.abs(p.ev * 100), 1)} ₺${p.margin != null ? ` · marj ${pct(p.margin, 1)}` : ''}${e.mbs ? ` · MBS ${e.mbs}` : ''}</small>
     </div>
   </div>`;
 }
@@ -344,30 +361,32 @@ function vSlip() {
 function vRecord() {
   const el = $('#view-record');
   const bt = D.backtest || {};
-  const ms = bt.MS, ou = bt['AU2.5'];
-  if (!ms) {
-    el.innerHTML = `<div class="empty"><h3>Henüz test sonucu yok</h3><p>Model her gün geçmiş sezonlar üzerinde, geleceği görmeden sınanır. İlk test tamamlanınca burada modelin piyasaya karşı başarısı ve önerilerin geçmişteki getirisi görünecek.</p></div>`;
+  if (!bt.MS) {
+    el.innerHTML = `<div class="empty"><h3>Henüz test sonucu yok</h3><p>Model her hafta geçmiş sezonlar üzerinde, geleceği görmeden sınanır. İlk test tamamlanınca sonuçlar burada görünecek.</p></div>`;
     return;
   }
-  const sec = (name, s) => {
-    const ths = Object.keys(s.value_sim).filter(k => k.startsWith('iddaa@'));
-    const vals = ths.map(k => ({ th: +k.split('@')[1], ...s.value_sim[k] })).filter(x => x.bets);
-    const maxAbs = Math.max(0.05, ...vals.map(v => Math.abs(v.roi)));
-    const better = s.model_vs_market < 0;
+  const row = (name, v, best) => `<div class="hrow num" style="grid-template-columns:1fr 70px"><span>${name}</span><b style="color:${v === best ? 'var(--pos)' : 'var(--ink)'}">${v == null ? '–' : v.toFixed(4)}</b></div>`;
+  const sec = (title, s) => {
+    const L = s.logloss || {};
+    const best = Math.min(...Object.values(L).filter(x => x != null));
+    const sh = s.sharp && s.sharp['0.0'];
     return `<div class="chart">
-      <h3>${name}</h3>
-      <p>${s.n.toLocaleString('tr-TR')} maçta sınandı. Tek başına model, piyasaya göre ${better ? '<b style="color:var(--pos)">daha isabetli</b>' : 'daha az isabetli'} (log kaybı farkı ${s.model_vs_market.toFixed(4)}). Harmanda modele verilen ağırlık: <b>${pct(s.best_w)}</b>.</p>
-      <div class="rows">${vals.map(v => {
-        const w = Math.abs(v.roi) / maxAbs * 50;
-        return `<div class="hrow num"><span>Değer ≥ ${pct(v.th)}</span><div class="t"><span class="zero"></span><i style="${v.roi >= 0 ? `left:50%;width:${w}%;background:var(--pos)` : `right:50%;width:${w}%;background:var(--neg)`}"></i></div><b style="color:${v.roi >= 0 ? 'var(--pos)' : 'var(--neg)'}">${sgn(v.roi, 1)}</b></div>
-          <div style="font-size:11.5px;color:var(--ink-3);margin:-4px 0 2px 106px">${v.bets} bahis · isabet ${pct(v.hit)}</div>`;
-      }).join('') || '<p class="note">Bu eşikte geçmişte öneri çıkmadı.</p>'}</div>
+      <h3>${title}</h3>
+      <p>Hiç görülmemiş ${Number(s.n_test).toLocaleString('tr-TR')} maçta log kaybı (düşük olan daha isabetli).</p>
+      <div class="rows">
+        ${row('Piyasa (bahis sitesinin oranı)', L.piyasa, best)}
+        ${row('Model', L.model, best)}
+        ${row('Yalnızca gol modeli', L.gol_modeli, best)}
+        ${row('Model + piyasa harmanı', L.harman, best)}
+      </div>
+      <p style="margin:12px 0 0">${s.beats ? '<b style="color:var(--pos)">Model piyasadan daha isabetli.</b>' : `<b>Model piyasayı geçemedi.</b> Bu yüzden olasılıklarda modelin payı %${Math.round((s.w || 0) * 100)}.`}${sh ? ` İddaa marjıyla, oranın piyasa ortalamasının üstünde kaldığı yalnızca <b>${sh.bets}</b> durum bulundu.` : ''}</p>
     </div>`;
   };
   el.innerHTML = `
-    <p class="note"><b>Bu ekran neden önemli?</b> Burada model, geçmiş maçlarda yalnızca o güne kadarki veriyle tahmin yapsaydı ne olacağını gösteriyor. Getiriler, iddaa'nın daha yüksek kâr payına göre düşürülmüş oranlarla hesaplandı. Kırmızı satırlar, o eşikteki önerilerin uzun vadede kaybettirdiğini gösterir; öyleyse o eşiğe güvenmeyin.</p>
-    ${sec('Maç Sonucu (1X2)', ms)}
-    ${ou ? sec('2,5 Alt / Üst', ou) : ''}`;
+    <p class="note"><b>Özet.</b> Model; Dixon-Coles gol modeli, geçmiş kapanış oranlarından çıkarılan takım güçleri ve bunların piyasayla harmanı olarak dört farklı yolla sınandı. Hiçbiri, maç öncesi oranlardan daha isabetli tahmin yapamadı. İddaa'nın kâr payı yüksek olduğu için oranları gerçek olasılığın üstüne pratikte hiç çıkmıyor; bu yüzden uygulama kazanç vaat etmez, en olası seçimleri ve beklenen kaybı gösterir.</p>
+    ${sec('Maç Sonucu (1X2)', bt.MS)}
+    ${bt['AU2.5'] ? sec('2,5 Alt / Üst', bt['AU2.5']) : ''}
+    <p class="note">Test her pazartesi yeniden çalışır. Model bir gün piyasayı geçerse ağırlığı kendiliğinden artar ve bu ekran bunu gösterir.</p>`;
 }
 
 /* ---------- sheet: aç/kapat + sürükleyerek kapatma ---------- */
@@ -484,6 +503,8 @@ document.addEventListener('click', e => {
   if (open) { openMatch(open.dataset.open); return; }
   const tab = e.target.closest('[data-tab]');
   if (tab) { S.tab = tab.dataset.tab; store.set('tab', S.tab); $('#scroller').scrollTop = 0; render(true); return; }
+  const mo = e.target.closest('[data-minodd]');
+  if (mo) { S.minOdd = +mo.dataset.minodd; store.set('minOdd', S.minOdd); render(false); return; }
   const day = e.target.closest('[data-day]');
   if (day) { S.day = day.dataset.day; render(true); return; }
   const cat = e.target.closest('[data-cat]');
