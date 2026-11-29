@@ -400,26 +400,41 @@ function saveSlip() {
   const n = S.slip.length; $('#slipCount').hidden = !n; $('#slipCount').textContent = n;
 }
 function slipItems() { return S.slip.map(x => ({ ...x, e: byId.get(x.id) })).filter(x => x.e); }
-const slipLabel = x => /^(MS|İY|KG|ÇŞ|\d)/.test(x.s) || x.s.length > 10 ? x.s : `${x.m} · ${x.s}`;
+// Kupon satırı: seçim büyük, pazar adı altında, maç bilgisi en altta; hiçbir şey kesilmez
+const slipLabel = x => x.s;
+function slipInfo(x, e) {
+  const same = x.m && x.s && (x.m.toLocaleLowerCase('tr').includes(x.s.toLocaleLowerCase('tr')) || x.s.length > 18);
+  return `<div class="si">
+    <div class="si-sel">${esc(x.s)}</div>
+    ${x.m && !same ? `<div class="si-mkt">${esc(x.m)}</div>` : ''}
+    <div class="si-match">${esc(e.home)} – ${esc(e.away)}</div>
+    <div class="si-meta num">${dayLabel(dayKey(e.kickoff))} ${hhmm(e.kickoff)} · ${esc(lgOf(e))}${x.mbs ? ` · MBS ${x.mbs}` : ''}</div>
+  </div>`;
+}
 
 /* ---------- sürpriz kupon üretici ---------- */
 const KG_KEYS = new Set(['IYKG|VAR', '2YKG|VAR', 'YARIKG|E/E', 'YARIKG|H/E', 'YARIKG|E/H']);
 function buildCoupon(shuffle) {
   const pool = upcoming().filter(e => new Date(e.kickoff) > Date.now() && e.sur && e.sur.length)
     .filter(e => S.b.scope === 'uefa' ? e.uefa : inLeague(e));
-  const cands = [];
-  for (const e of pool) {
-    let c = e.sur.filter(x => S.b.type === 'kg' ? KG_KEYS.has(x.k) : true);
-    if (S.b.type === 'kg') c.sort((a, b) => (b.k.endsWith('VAR') || b.k === 'YARIKG|E/E') - (a.k.endsWith('VAR') || a.k === 'YARIKG|E/E') || b.ev - a.ev);
-    else c.sort((a, b) => b.ev - a.ev);
-    if (c.length) cands.push({ e, x: c[0], score: c[0].ev + (shuffle ? (Math.random() - 0.5) * 0.12 : 0) });
-  }
-  cands.sort((a, b) => b.score - a.score);
-  const n = S.b.n, chosen = [];
-  for (const c of cands) {
+  const jitter = () => (shuffle ? (Math.random() - 0.5) * 0.12 : 0);
+  // her maç için aday listesi, en iyiden kötüye
+  const per = pool.map(e => {
+    let c = e.sur.filter(x => S.b.type === 'kg' ? KG_KEYS.has(x.k) : true).map(x => ({ x, score: x.ev + jitter() }));
+    if (S.b.type === 'kg') c.sort((a, b) => (b.x.k.endsWith('VAR') || b.x.k === 'YARIKG|E/E') - (a.x.k.endsWith('VAR') || a.x.k === 'YARIKG|E/E') || b.score - a.score);
+    else c.sort((a, b) => b.score - a.score);
+    return { e, c };
+  }).filter(r => r.c.length);
+  per.sort((a, b) => b.c[0].score - a.c[0].score);
+  const n = S.b.n, chosen = [], used = new Map();
+  const cap = S.b.type === 'mix' ? 2 : n;  // karışık modda aynı pazar türünden en fazla 2 seçim
+  for (const r of per) {
     if (chosen.length >= n) break;
-    if ((c.e.mbs || 1) > n || (c.x.mbs || 1) > n) continue;  // MBS: kupondaki maç sayısı en az bu kadar olmalı
-    chosen.push(c);
+    if ((r.e.mbs || 1) > n) continue;  // MBS: kupondaki maç sayısı en az bu kadar olmalı
+    const pick = r.c.find(({ x }) => (x.mbs || 1) <= n && (used.get(x.k) || 0) < cap);
+    if (!pick) continue;
+    used.set(pick.x.k, (used.get(pick.x.k) || 0) + 1);
+    chosen.push({ e: r.e, x: pick.x });
   }
   S.proposal = { items: chosen.map(c => ({ id: c.e.id, m: c.x.m, s: c.x.l, o: c.x.o, p: c.x.p, mbs: Math.max(c.e.mbs || 1, c.x.mbs || 1) })), pool: pool.length };
 }
@@ -437,7 +452,7 @@ function builderHTML() {
     else {
       const st = couponStats(pr.items);
       res = `<div class="list">${pr.items.map(x => { const e = byId.get(x.id); return `<div class="slip-row" style="grid-template-columns:1fr auto">
-        <div style="min-width:0"><div style="font-weight:650">${esc(slipLabel(x))}</div><div style="font-size:13px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.home)} – ${esc(e.away)} · ${hhmm(e.kickoff)} · ${esc(lgOf(e))}</div></div>
+        ${slipInfo(x, e)}
         <div style="text-align:right"><div class="num" style="font-weight:700">${nf(x.o)}</div><div class="num" style="font-size:12px;color:var(--ink-3)">${pct(x.p, x.p < .1 ? 1 : 0)}</div></div></div>`; }).join('')}</div>
         <dl class="slip-total">
           <div class="stat"><dt>Toplam oran</dt><dd class="num">${nf(st.odd)}</dd></div>
@@ -467,7 +482,7 @@ function vSlip() {
     const mbsNeed = Math.max(...it.map(x => x.mbs || 1));
     mine = `<div class="group"><div class="group-head"><h2>Kuponum</h2><span class="num">${it.length} maç</span></div>
       <div class="list">${it.map(x => `<div class="slip-row">
-        <div style="min-width:0"><div style="font-weight:650">${esc(slipLabel(x))}</div><div style="font-size:13px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.e.home)} – ${esc(x.e.away)} · ${hhmm(x.e.kickoff)}${x.mbs ? ` · MBS ${x.mbs}` : ''}</div></div>
+        ${slipInfo(x, x.e)}
         <div style="text-align:right"><div class="num" style="font-weight:700">${nf(x.o)}</div><div class="num" style="font-size:12px;color:var(--ink-3)">${pct(x.p)}</div></div>
         <button class="x" data-del="${esc(encodeURIComponent(JSON.stringify({ id: x.id, m: x.m, s: x.s })))}" aria-label="Çıkar">×</button></div>`).join('')}</div></div>
       ${it.length >= mbsNeed ? '' : `<p class="banner" style="margin:0"><b>MBS yetersiz.</b> Bu kupondaki bir seçim en az ${mbsNeed} maçlık kupon istiyor; ${mbsNeed - it.length} maç daha ekleyin.</p>`}
