@@ -52,7 +52,7 @@ def main() -> int:
                 try:
                     body = resp.body()
                     entry["bytes"] = len(body)
-                    if 2000 < len(body) < MAX_BODY and saved < 40:
+                    if 1000 < len(body) < MAX_BODY and saved < 40 and 'tjk' not in resp.url and 'parameters' not in resp.url:
                         saved += 1
                         fn = OUT / f"resp_{saved:02d}.json"
                         fn.write_bytes(body)
@@ -66,7 +66,28 @@ def main() -> int:
             log["requests"].append(entry)
 
         page.on("response", on_response)
-        for i, u in enumerate(PAGES):
+        # 2. aşama: bir maçın detayını aç (tüm seçenekler)
+        try:
+            page.goto(PAGES[0], wait_until="networkidle", timeout=60000)
+            page.wait_for_timeout(3000)
+            hrefs = page.eval_on_selector_all("a[href]", "els => els.map(e => e.getAttribute('href'))")
+            (OUT / "links.json").write_text(json.dumps(sorted(set(h for h in hrefs if h)), ensure_ascii=False, indent=1))
+            cand = [h for h in hrefs if h and "/iddaa/" in h and any(ch.isdigit() for ch in h)]
+            log["detail_candidates"] = cand[:20]
+            before = len(log["requests"])
+            if cand:
+                page.goto("https://www.bilyoner.com" + cand[0] if cand[0].startswith("/") else cand[0], wait_until="networkidle", timeout=60000)
+            else:
+                # bağlantı yoksa ilk maç satırına tıkla
+                page.locator("text=/\\+\\d{2,}/").first.click(timeout=10000)
+            page.wait_for_timeout(5000)
+            page.screenshot(path=str(OUT / "detail.png"))
+            log["detail_url"] = page.url
+            log["detail_requests"] = [r["url"] for r in log["requests"][before:] if "json" in r.get("type", "")]
+        except Exception as e:  # noqa: BLE001
+            log["detail_error"] = str(e)
+        PAGES_ = PAGES[:0]
+        for i, u in enumerate(PAGES_):
             try:
                 page.goto(u, wait_until="networkidle", timeout=60000)
             except Exception as e:  # noqa: BLE001
