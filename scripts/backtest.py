@@ -91,7 +91,10 @@ def run_league(code, df, test_from):
                                   "AU2.5": [sm[(H + A) > 2.5].sum(), sm[(H + A) < 2.5].sum()]}
             if len(preds) != len(KAPPAS):
                 continue
+            s12 = odds_of(m, ["PSH", "PSD", "PSA"])
+            sou = odds_of(m, ["P>2.5", "P<2.5"])
             rows.append({
+                "sharp": {"MS": s12, "AU2.5": sou},
                 "lg": code, "date": m["Date"].strftime("%Y-%m-%d"), "home": m["HomeTeam"], "away": m["AwayTeam"],
                 "y": {"MS": 0 if m["FTHG"] > m["FTAG"] else 1 if m["FTHG"] == m["FTAG"] else 2,
                       "AU2.5": 0 if m["FTHG"] + m["FTAG"] > 2.5 else 1},
@@ -134,6 +137,32 @@ def simulate(rows, mkt, kp, w, th, iddaa):
             "clv": clv / n if n else None}, picks
 
 
+def simulate_sharp(rows, mkt, th, iddaa):
+    """Keskin piyasa stratejisi: aynı anda toplanmış Pinnacle oranının marjı ayıklanmış hali
+    gerçek olasılık sayılır; bahis sitesinin oranı bunun üstündeyse oynanır."""
+    n = won = 0
+    profit = clv = 0.0
+    for r in rows:
+        sh, bet = r["sharp"][mkt], r["bet"][mkt]
+        if not sh or not bet:
+            continue
+        odds = to_margin(bet, IDDAA_MARGIN[mkt]) if iddaa else bet
+        if odds is None:
+            continue
+        p = devig(sh)
+        close = devig(r["close"][mkt]) if r["close"][mkt] else None
+        for k, (pk, o) in enumerate(zip(p, odds)):
+            if pk < 0.2 or pk * o - 1 < th:
+                continue
+            n += 1
+            hit = k == r["y"][mkt]
+            won += hit
+            profit += (o - 1) if hit else -1
+            if close:
+                clv += o * close[k] - 1
+    return {"bets": n, "hit": won / n if n else None, "roi": profit / n if n else None, "clv": clv / n if n else None}
+
+
 def evaluate(rows):
     rows = sorted(rows, key=lambda r: r["date"])
     cut = int(len(rows) * TUNE_FRAC)
@@ -169,6 +198,12 @@ def evaluate(rows):
             if th is not None and t == th:
                 all_picks += picks
         sec["model_beats_market"] = sec["logloss_test"]["model"] < sec["logloss_test"]["piyasa"]
+        sec["logloss_by_kappa"] = {str(k): score_set(te, mkt, str(k), 1.0) for k in KAPPAS}
+        tes = [r for r in te if r["sharp"][mkt]]
+        if tes:
+            sec["logloss_test"]["keskin_piyasa"] = float(np.mean([ll(devig(r["sharp"][mkt])[r["y"][mkt]]) for r in tes]))
+        sec["sharp_sim"] = {str(t): {"iddaa": simulate_sharp(te, mkt, t, True), "b365": simulate_sharp(te, mkt, t, False)}
+                            for t in [0.0, 0.01, 0.02, 0.04, 0.06]}
         out[mkt] = sec
     return out, all_picks
 
@@ -197,6 +232,11 @@ def main():
             continue
         print(f"\n== {mkt}: κ={s['kappa']} w={s['w']} eşik={s['threshold']} | test {s['n_test']} maç")
         print("  log loss:", {k: round(v, 4) for k, v in s["logloss_test"].items()})
+        print("  κ'ya göre model log loss:", {k: round(v, 4) for k, v in s["logloss_by_kappa"].items()})
+        for t, v in s["sharp_sim"].items():
+            for kind in ("b365", "iddaa"):
+                i = v[kind]
+                print(f"  KESKİN {kind} değer≥{t}: {i['bets']} bahis, isabet {i['hit'] and round(i['hit'], 3)}, ROI {i['roi'] and round(i['roi'], 4)}, CLV {i['clv'] and round(i['clv'], 4)}")
         for t, v in s["test_sim"].items():
             i = v["iddaa"]
             print(f"  değer≥{t}: {i['bets']} bahis, isabet {i['hit'] and round(i['hit'], 3)}, ROI(iddaa) {i['roi'] and round(i['roi'], 4)}, CLV {i['clv'] and round(i['clv'], 4)}")
