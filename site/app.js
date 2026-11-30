@@ -732,6 +732,9 @@ $('#refresh').addEventListener('click', () => load(true));
 $('#leaguesBtn').addEventListener('click', openLeagues);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && D && Date.now() - new Date(D.generated_at) > 15 * 6e4) load(false); });
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+// Eski sürümden kalan service worker ve önbellekleri temizle (iOS'ta beyaz ekranın sebebiydi)
+if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {});
+if (window.caches) caches.keys().then(ks => ks.forEach(k => caches.delete(k))).catch(() => {});
+window.__appStarted = true;
 load(false);
 })();

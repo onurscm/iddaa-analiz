@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <div class="app" id="app">
@@ -79,6 +79,19 @@
 </section>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js" defer></script>
+<div id="bootFail" hidden style="position:fixed;inset:0;z-index:99;display:grid;place-items:center;padding:24px;background:#F2F4F7;color:#0D1117;font:16px/1.45 system-ui,-apple-system,sans-serif;text-align:center">
+  <div><p style="font-size:19px;font-weight:700;margin:0 0 6px">Uygulama açılamadı</p>
+  <p style="margin:0 0 16px;color:#48505E">İnternet bağlantınızı kontrol edip yeniden deneyin.</p>
+  <button onclick="location.reload()" style="font:inherit;font-weight:650;border:0;border-radius:12px;padding:12px 22px;background:#2F6BFF;color:#fff">Yenile</button></div>
+</div>
+<script>
+  // Güvenlik ağı: uygulama kodu 10 saniyede başlamazsa ya da hata verirse beyaz ekran yerine yenileme seçeneği göster
+  (function () {
+    var show = function () { var el = document.getElementById('bootFail'); if (el && !window.__appStarted) el.hidden = false; };
+    window.addEventListener('error', function (e) { if (!window.__appStarted) show(); });
+    setTimeout(show, 10000);
+  })();
+</script>
+<script src="app.js?v=3" defer></script>
 </body>
 </html>
