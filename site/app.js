@@ -160,7 +160,7 @@ const addAttr = (e, m, s, o, p) => `data-add="${esc(encodeURIComponent(JSON.stri
 /* En olası seçimler: her maçtan, en düşük oran filtresini geçen ve olasılığı en yüksek seçim */
 // Özet pazar anahtarı → pazar türü (maç detayı yüklenmemiş maçlar için yedek)
 const SUMMARY_CAT = mk => mk === 'MS' || mk === 'CS' ? 'MS' : /^(AU\d|KG$|TG$)/.test(mk) ? 'Gol' : /^(IY$|IYAU)/.test(mk) ? 'Yarılar' : null;
-const PCATS = [['all', 'Tümü'], ['MS', 'MS'], ['Gol', 'Gol'], ['Yarılar', 'Yarılar'], ['Kombine', 'Kombine'], ['Handikap', 'Handikap'], ['Korner', 'Korner']];
+const PCATS = [['all', 'Tümü'], ['MS', 'MS'], ['Gol', 'Gol'], ['Yarılar', 'Yarılar'], ['Kombine', 'Kombine'], ['Handikap', 'Handikap'], ['Skor', 'Skor'], ['İY Skor', 'İY Skor'], ['Korner', 'Korner']];
 function bestPick(e) {
   let best = null;
   const better = (p, ev) => !best || p > best.p || (p === best.p && ev > best.ev);

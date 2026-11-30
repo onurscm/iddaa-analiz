@@ -75,7 +75,7 @@ def category(m: dict) -> str:
 
 
 PICK_THRESHOLDS = (1.3, 1.5, 1.8, 2.0)
-PICK_CATS = ("all", "MS", "Gol", "Yarılar", "Kombine", "Handikap", "Korner")
+PICK_CATS = ("all", "MS", "Gol", "Yarılar", "Kombine", "Handikap", "Skor", "İY Skor", "Korner")
 
 
 def pick_cat(m: dict, cat: str) -> str | None:
@@ -144,7 +144,10 @@ def detail_markets(raw: list[dict], probs: dict | None, weights: dict, status: s
                          "pm": None if pm is None else round(pm, 4), "pd": None if pd_ is None else round(pd_, 4),
                          "ev": None if ev is None else round(ev, 4), "k": k})
             pc = pick_cat(m, category(m))
-            if pc and pf is not None and 1.25 <= x["o"] <= 8:
+            if pc == "Skor":
+                # maç sonu skoru ile ilk yarı skoru ayrı türler; "diğer" belirli bir skor olmadığı için dışarıda
+                pc = None if x["l"].strip().lower().startswith("diğer") else {86: "Skor", 717: "İY Skor"}.get(m["mrst"])
+            if pc and pf is not None and 1.25 <= x["o"] <= (30 if pc == "Skor" else 8):
                 cand.append({"m": m.get("name"), "l": x["l"], "o": x["o"], "p": round(pf, 4), "ev": round(ev, 4), "c": pc,
                              "mg": round(imp / (2 if non_excl else 1) - 1, 4) if p_mkt is not None else None})
             if k in SURPRISE_KEYS and pf is not None and 2.0 <= x["o"] <= SURPRISE_MAX_ODD.get(k, 15):
