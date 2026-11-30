@@ -74,9 +74,32 @@ def category(m: dict) -> str:
     return "Diğer"
 
 
-def detail_markets(raw: list[dict], probs: dict | None, weights: dict, status: str) -> tuple[list[dict], list[dict]]:
-    """Maç detayındaki her pazar için piyasa, model ve harman olasılıkları; sürpriz adayları."""
-    out, sur = [], []
+PICK_THRESHOLDS = (1.3, 1.5, 1.8, 2.0)
+PICK_CATS = ("all", "MS", "Gol", "Yarılar", "Kombine", "Handikap", "Korner")
+
+
+def pick_cat(m: dict, cat: str) -> str | None:
+    if m["mrst"] in (1, 92):
+        return "MS"
+    return cat if cat in PICK_CATS else None
+
+
+def top_picks(cand: list[dict]) -> list[dict]:
+    """Her oran eşiği ve pazar türü için olasılığı en yüksek seçim (tekilleştirilmiş).
+    Arayüz kullanıcının seçtiği eşik ve türe göre bunların arasından en olasını gösterir."""
+    chosen: dict[tuple, dict] = {}
+    for t in PICK_THRESHOLDS:
+        for c in PICK_CATS:
+            pool = [x for x in cand if x["o"] >= t and (c == "all" or x["c"] == c)]
+            if pool:
+                best = max(pool, key=lambda x: (x["p"], x["ev"]))
+                chosen[(best["m"], best["l"])] = best
+    return list(chosen.values())
+
+
+def detail_markets(raw: list[dict], probs: dict | None, weights: dict, status: str) -> tuple[list[dict], list[dict], list[dict]]:
+    """Maç detayındaki her pazar için piyasa, model ve harman olasılıkları; sürpriz ve en olası adayları."""
+    out, sur, cand = [], [], []
     use_model = probs is not None and status == "model"
     for m in raw:
         sels = m["sels"]
@@ -120,6 +143,10 @@ def detail_markets(raw: list[dict], probs: dict | None, weights: dict, status: s
             rows.append({"l": x["l"], "o": x["o"], "p": None if pf is None else round(pf, 4),
                          "pm": None if pm is None else round(pm, 4), "pd": None if pd_ is None else round(pd_, 4),
                          "ev": None if ev is None else round(ev, 4), "k": k})
+            pc = pick_cat(m, category(m))
+            if pc and pf is not None and 1.25 <= x["o"] <= 8:
+                cand.append({"m": m.get("name"), "l": x["l"], "o": x["o"], "p": round(pf, 4), "ev": round(ev, 4), "c": pc,
+                             "mg": round(imp / (2 if non_excl else 1) - 1, 4) if p_mkt is not None else None})
             if k in SURPRISE_KEYS and pf is not None and 2.0 <= x["o"] <= SURPRISE_MAX_ODD.get(k, 15):
                 sur.append({"k": k, "l": x["l"], "m": m.get("name"), "o": x["o"], "p": round(pf, 4), "ev": round(ev, 4),
                             "w": SURPRISE_KEYS[k], "mbs": m.get("mbs")})
@@ -127,7 +154,7 @@ def detail_markets(raw: list[dict], probs: dict | None, weights: dict, status: s
                     "mrst": m["mrst"], "mbs": m.get("mbs"),
                     "margin": round(imp / (2 if non_excl else 1) - 1, 4) if p_mkt is not None else None, "sel": rows})
     sur.sort(key=lambda x: (-x["w"], -x["ev"]))
-    return out, sur
+    return out, sur, top_picks(cand)
 
 
 def family(mk: str) -> str:
@@ -290,12 +317,12 @@ def main() -> None:
                             "w": w, "sel": rows})
 
         # maç detayı (tüm seçenekler) → ayrı dosya
-        has_detail, sur = False, []
+        has_detail, sur, top = False, [], []
         fd = DETAIL_IN / f"{e['id']}.json"
         if fd.exists():
             try:
                 raw = json.loads(fd.read_text())
-                dm, sur = detail_markets(raw, probs_model, weights, status)
+                dm, sur, top = detail_markets(raw, probs_model, weights, status)
                 DETAIL_OUT.mkdir(parents=True, exist_ok=True)
                 (DETAIL_OUT / f"{e['id']}.json").write_text(json.dumps({"id": e["id"], "markets": dm}, ensure_ascii=False, separators=(",", ":")))
                 has_detail = True
@@ -306,7 +333,7 @@ def main() -> None:
             "id": e["id"], "kickoff": e["kickoff"], "league": e.get("league"), "lg": code,
             "lgName": LEAGUE_NAMES.get(code, e.get("league")), "home": e["home"], "away": e["away"],
             "mbs": e.get("mbs"), "status": status, "rel": round(rel, 2), "map": mapping,
-            "uefa": bool(e.get("uefa")), "detail": has_detail, "sur": sur, "tv": e.get("channel"),
+            "uefa": bool(e.get("uefa")), "detail": has_detail, "sur": sur, "top": top, "tv": e.get("channel"),
             "form": {"home": form(hist_cache, code, mapping["home"]) if mapping else [],
                      "away": form(hist_cache, code, mapping["away"]) if mapping else []},
             "markets": markets,

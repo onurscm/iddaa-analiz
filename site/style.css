@@ -324,3 +324,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .chip.preset[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
 .chip.preset[aria-pressed="true"] small { opacity: .8; }
 .chip.preset:disabled { opacity: .45; }
+
+/* En Olası: seçim, pazar adı ve maç satırları kesilmeden alt satıra geçer */
+.pick .what { overflow-wrap: anywhere; }
+.pick .si-mkt { margin-top: 2px; }
+.pick .who { white-space: normal; overflow-wrap: anywhere; margin-top: 2px; }

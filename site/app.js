@@ -75,7 +75,7 @@ let D = null;
 let byId = new Map();
 let pickKey = new Set();
 const S = { tab: store.get('tab', 'picks'), day: 'all', slip: store.get('slip', []).filter(x => x && x.o), stake: store.get('stake', 100),
-  minOdd: store.get('minOdd', 1.5), leagues: new Set(store.get('leagues', [])),
+  minOdd: store.get('minOdd', 1.5), pcat: store.get('pcat', 'all'), leagues: new Set(store.get('leagues', [])),
   b: Object.assign({ type: 'kgkg', n: 3, scope: 'leagues' }, store.get('builder', {})), proposal: null };
 if (!['kgkg', 'g6', 'mix'].includes(S.b.type)) S.b.type = 'kgkg';  // eski kayıtlı tür
 const detailCache = new Map();
@@ -158,14 +158,26 @@ function inSlip(id, m, s) { return S.slip.some(x => x.id === id && x.m === m && 
 const addAttr = (e, m, s, o, p) => `data-add="${esc(encodeURIComponent(JSON.stringify({ id: e.id, m, s, o, p, mbs: e.mbs || 1 })))}"`;
 
 /* En olası seçimler: her maçtan, en düşük oran filtresini geçen ve olasılığı en yüksek seçim */
-const PICK_MARKETS = mk => mk === 'MS' || mk === 'CS' || /^AU\d/.test(mk) || mk === 'KG' || mk === 'TG' || mk === 'IY' || /^IYAU/.test(mk);
+// Özet pazar anahtarı → pazar türü (maç detayı yüklenmemiş maçlar için yedek)
+const SUMMARY_CAT = mk => mk === 'MS' || mk === 'CS' ? 'MS' : /^(AU\d|KG$|TG$)/.test(mk) ? 'Gol' : /^(IY$|IYAU)/.test(mk) ? 'Yarılar' : null;
+const PCATS = [['all', 'Tümü'], ['MS', 'MS'], ['Gol', 'Gol'], ['Yarılar', 'Yarılar'], ['Kombine', 'Kombine'], ['Handikap', 'Handikap'], ['Korner', 'Korner']];
 function bestPick(e) {
   let best = null;
+  const better = (p, ev) => !best || p > best.p || (p === best.p && ev > best.ev);
+  if (e.top && e.top.length) {
+    // maç detayındaki tüm pazarlardan
+    for (const x of e.top) {
+      if (x.o < S.minOdd || (S.pcat !== 'all' && x.c !== S.pcat)) continue;
+      if (better(x.p, x.ev)) best = { id: e.id, m: x.m, s: x.l, o: x.o, p: x.p, ev: x.ev, margin: x.mg, raw: true };
+    }
+    return best;
+  }
   for (const m of e.markets) {
-    if (!PICK_MARKETS(m.m)) continue;
+    const c = SUMMARY_CAT(m.m);
+    if (!c || (S.pcat !== 'all' && c !== S.pcat)) continue;
     for (const x of m.sel) {
       if (x.o < S.minOdd) continue;
-      if (!best || x.p > best.p || (x.p === best.p && x.ev > best.ev)) best = { id: e.id, m: m.m, s: x.s, o: x.o, p: x.p, ev: x.ev, margin: m.margin, model: x.pd != null };
+      if (better(x.p, x.ev)) best = { id: e.id, m: m.m, s: x.s, o: x.o, p: x.p, ev: x.ev, margin: m.margin };
     }
   }
   return best;
@@ -174,7 +186,8 @@ function vPicks() {
   const el = $('#view-picks');
   const evs = visible().filter(e => new Date(e.kickoff) > Date.now());
   const picks = evs.map(bestPick).filter(Boolean).sort((a, b) => b.p - a.p);
-  const filt = [1.3, 1.5, 1.8, 2.0].map(v => `<button class="chip" data-minodd="${v}" aria-selected="${S.minOdd === v}">Oran ≥ ${nf(v)}</button>`).join('');
+  const filt = [1.3, 1.5, 1.8, 2.0].map(v => `<button class="chip" data-minodd="${v}" aria-selected="${S.minOdd === v}">Oran ≥ ${nf(v)}</button>`).join('')
+    + `</div><div class="chips" style="margin:8px 0 0">` + PCATS.map(([k, l]) => `<button class="chip" data-pcat="${k}" aria-selected="${S.pcat === k}">${l}</button>`).join('');
   if (!picks.length) {
     el.innerHTML = `<div class="chips" style="margin:0">${filt}</div><div class="empty"><h3>Bu filtreye uyan seçim yok</h3><p>Oran filtresini düşürmeyi ya da başka bir günü seçmeyi deneyin.</p></div>`;
     return;
@@ -190,7 +203,7 @@ function vPicks() {
       <div class="stat"><dt>100 ₺'de ort.</dt><dd class="num" style="color:${avgLoss >= 0 ? 'var(--pos)' : 'var(--neg)'}">${avgLoss >= 0 ? '+' : '−'}${nf(Math.abs(avgLoss * 100), 1)} ₺</dd></div>
     </dl>
     <div class="group">
-      <div class="group-head"><h2>Olasılığa göre sıralı</h2><span>maç başına bir seçim</span></div>
+      <div class="group-head"><h2>Olasılığa göre sıralı</h2><span>${S.pcat === 'all' ? 'tüm pazarlar' : esc(S.pcat)} · maç başına bir seçim</span></div>
       <div class="list">${top.map(pickRow).join('')}</div>
     </div>
     <p class="note"><b>Nasıl okunur?</b> Yüzde, seçimin tutma olasılığı; iddaa'nın kâr payı ayıklanarak hesaplanır. "100 ₺'de" satırı, bu seçimi çok kez oynasaydınız 100 ₺ başına ortalama ne kadar kazanıp kaybedeceğinizi gösterir. Geriye dönük testlerde model piyasayı geçemediği için olasılıklar ağırlıklı olarak piyasadan gelir; çoğu seçimde bu değer eksidir.</p>`;
@@ -198,12 +211,14 @@ function vPicks() {
 function pickRow(p) {
   const e = byId.get(p.id);
   const implied = 1 / p.o;
-  const mN = marketName(p.m), sN = selName(p.m, p.s);
+  const mN = p.raw ? p.m : marketName(p.m), sN = p.raw ? p.s : selName(p.m, p.s);
   const on = inSlip(p.id, mN, sN);
   const v = p.ev > 0;
+  const showMkt = mN && mN !== sN;  // pazar adı her zaman ("Üst" tek başına hangi çizgi olduğunu söylemez)
   return `<div class="pick" data-open="${esc(e.id)}" role="button" tabindex="0">
     <div style="min-width:0">
-      <div class="what">${esc(shortPick(p.m, p.s))}${v ? ' <span class="tag pos" style="vertical-align:2px">değer</span>' : ''}</div>
+      <div class="what">${esc(sN)}${v ? ' <span class="tag pos" style="vertical-align:2px">değer</span>' : ''}</div>
+      ${showMkt ? `<div class="si-mkt">${esc(mN)}</div>` : ''}
       <div class="who">${hhmm(e.kickoff)} · ${esc(e.home)} – ${esc(e.away)}</div>
     </div>
     <div class="right" style="display:flex;align-items:center;gap:12px">
@@ -757,6 +772,8 @@ document.addEventListener('click', e => {
   if (open) { openMatch(open.dataset.open); return; }
   const tab = e.target.closest('[data-tab]');
   if (tab) { S.tab = tab.dataset.tab; store.set('tab', S.tab); $('#scroller').scrollTop = 0; render(true); return; }
+  const pc = e.target.closest('[data-pcat]');
+  if (pc) { S.pcat = pc.dataset.pcat; store.set('pcat', S.pcat); render(false); return; }
   const mo = e.target.closest('[data-minodd]');
   if (mo) { S.minOdd = +mo.dataset.minodd; store.set('minOdd', S.minOdd); render(false); return; }
   const day = e.target.closest('[data-day]');
