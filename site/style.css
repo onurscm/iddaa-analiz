@@ -318,3 +318,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 
 /* Alt sayfadaki öğeler küçültülmez; uzun içerik (lig listesi) kesilmek yerine kaydırılır */
 .sheet-body > * { flex-shrink: 0; }
+
+/* Hazır lig grupları */
+.chip.preset { height: 34px; }
+.chip.preset[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.chip.preset[aria-pressed="true"] small { opacity: .8; }
+.chip.preset:disabled { opacity: .45; }

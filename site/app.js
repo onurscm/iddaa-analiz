@@ -525,6 +525,27 @@ function vUefa() {
 }
 
 /* ---------- lig filtresi ---------- */
+const PRESETS = [
+  { id: 'big5', label: 'Büyük 5 Lig', re: /^(ingiltere premier lig|ispanya la liga|italya serie a|almanya bundesliga|fransa ligue 1)$/ },
+  { id: 'elite', label: 'Diğer elit ligler', re: /^(turkiye super lig|hollanda eredivisie|portekiz (premier lig|liga portugal|1\. lig)|belcika pro lig|brezilya serie a|arjantin (lig profesyonel|profesyonel lig|primera( division)?)|abd (mls|major league soccer)|suudi arabistan (pro|profesyonel) lig(i)?)$/ },
+  { id: 'ucl', label: 'Şampiyonlar Ligi', re: /^(uefa )?sampiyonlar ligi\b/ },
+  { id: 'uel', label: 'Avrupa & Konferans Ligi', re: /^(uefa )?(avrupa ligi|avrupa konferans ligi|konferans ligi)\b/ },
+];
+const presetLeagues = (pr, all) => all.filter(l => pr.re.test(fold(l).trim()));
+function presetChips(all) {
+  return PRESETS.map(pr => {
+    const ls = presetLeagues(pr, all);
+    const on = ls.length > 0 && ls.every(l => S.leagues.has(l));
+    return `<button class="chip preset" data-preset="${pr.id}" aria-pressed="${on}" ${ls.length ? '' : 'disabled'}>${esc(pr.label)}<small class="num">${ls.length}</small></button>`;
+  }).join('');
+}
+function refreshLeagueSheet(all) {
+  $$('#lglist .lg-row').forEach(r => r.setAttribute('aria-checked', S.leagues.has(r.dataset.lg)));
+  $('#presets').innerHTML = presetChips(all);
+  const c = $('[data-act="lgclear"]'); if (c) c.textContent = S.leagues.size ? 'Temizle' : 'Tümü seçili';
+  $('#lgCount').hidden = !S.leagues.size; $('#lgCount').textContent = S.leagues.size;
+}
+let sheetLeagues = [];
 function openLeagues() {
   const ev = upcoming();
   const counts = new Map();
@@ -536,8 +557,10 @@ function openLeagues() {
   $('#sheetBody').innerHTML = `
     <div class="sheet-head"><h2 id="sheetTitle">Ligler</h2><button class="btn" data-act="lgclear">${S.leagues.size ? 'Temizle' : 'Tümü seçili'}</button></div>
     <p class="note" style="margin:0">Seçtiğiniz ligler En Olası, Maçlar ve sürpriz kuponda kullanılır. Hiçbiri seçili değilse tüm ligler gösterilir.</p>
+    <div><p class="eyebrow" style="margin:0 0 8px">Hızlı seçim</p><div class="chips" id="presets" style="margin-top:0;flex-wrap:wrap">${presetChips(leagues.map(x => x[0]))}</div></div>
     <div class="lg-search"><input id="lgq" type="search" inputmode="search" autocomplete="off" placeholder="Lig ya da ülke ara" aria-label="Lig ara"></div>
     <div class="list" id="lglist">${leagues.map(([l, n]) => `<button class="lg-row" role="checkbox" data-lg="${esc(l)}" data-q="${esc(fold(l))}" aria-checked="${S.leagues.has(l)}"><span class="box"></span><span class="nm">${esc(l)}</span><span class="ct num">${n}</span></button>`).join('')}<div class="lg-empty" id="lgnone" hidden>Bu aramayla eşleşen lig yok.</div></div>`;
+  sheetLeagues = leagues.map(x => x[0]);
   $('#lgq').addEventListener('input', ev => {
     const q = fold(ev.target.value.trim());
     let shown = 0;
@@ -691,14 +714,23 @@ document.addEventListener('click', e => {
   }
   const del = e.target.closest('[data-del]');
   if (del) { const x = JSON.parse(decodeURIComponent(del.dataset.del)); toggleSlip(x); render(false); return; }
+  const pre = e.target.closest('[data-preset]');
+  if (pre) {
+    const pr = PRESETS.find(x => x.id === pre.dataset.preset);
+    const ls = presetLeagues(pr, sheetLeagues);
+    const allOn = ls.length > 0 && ls.every(l => S.leagues.has(l));
+    ls.forEach(l => allOn ? S.leagues.delete(l) : S.leagues.add(l));
+    store.set('leagues', [...S.leagues]);
+    refreshLeagueSheet(sheetLeagues);
+    return;
+  }
   const lg = e.target.closest('[data-lg]');
   if (lg) {
     const l = lg.dataset.lg;
     S.leagues.has(l) ? S.leagues.delete(l) : S.leagues.add(l);
     lg.setAttribute('aria-checked', S.leagues.has(l));
     store.set('leagues', [...S.leagues]);
-    $('[data-act="lgclear"]').textContent = S.leagues.size ? 'Temizle' : 'Tümü seçili';
-    $('#lgCount').hidden = !S.leagues.size; $('#lgCount').textContent = S.leagues.size;
+    refreshLeagueSheet(sheetLeagues);
     return;
   }
   const bopt = e.target.closest('[data-b]');
@@ -711,7 +743,7 @@ document.addEventListener('click', e => {
     else if (a === 'useprop' && S.proposal) { S.slip = S.proposal.items.slice(); saveSlip(); toast('Öneri kupona aktarıldı'); vSlip(); }
     else if (a === 'clear') { S.slip = []; saveSlip(); vSlip(); }
     else if (a === 'uefacoupon') { S.b.scope = 'uefa'; store.set('builder', S.b); S.tab = 'slip'; buildCoupon(false); render(true); }
-    else if (a === 'lgclear') { S.leagues.clear(); store.set('leagues', []); $$('[data-lg]').forEach(b => b.setAttribute('aria-checked', 'false')); act.textContent = 'Tümü seçili'; $('#lgCount').hidden = true; }
+    else if (a === 'lgclear') { S.leagues.clear(); store.set('leagues', []); refreshLeagueSheet(sheetLeagues); }
     return;
   }
   const dcat = e.target.closest('[data-dcat]');
