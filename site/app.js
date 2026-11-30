@@ -119,6 +119,9 @@ const ago = iso => {
 const upcoming = () => D.events.filter(e => new Date(e.kickoff) > Date.now() - 110 * 6e4);
 const inDay = e => S.day === 'all' || dayKey(e.kickoff) === S.day;
 const lgOf = e => e.lgName || e.league || 'Diğer';
+// Türkçe karakter ve büyük/küçük harf farkını yok sayan arama metni ("Türkiye" = "turkiye")
+const TR_FOLD = { 'ç': 'c', 'ğ': 'g', 'ı': 'i', 'ö': 'o', 'ş': 's', 'ü': 'u', 'â': 'a', 'î': 'i', 'û': 'u' };
+const fold = t => String(t).toLocaleLowerCase('tr').split('').map(c => TR_FOLD[c] || c).join('');
 const inLeague = e => !S.leagues.size || S.leagues.has(e.league);
 const visible = () => upcoming().filter(inDay).filter(inLeague);
 
@@ -528,11 +531,19 @@ function openLeagues() {
   for (const e of ev) counts.set(e.league, (counts.get(e.league) || 0) + 1);
   const isU = l => /^(uefa\b|şampiyonlar ligi|avrupa ligi|avrupa konferans ligi|konferans ligi)/i.test(l);
   const top = /^(Türkiye|İngiltere|İspanya|Almanya|İtalya|Fransa|Hollanda|Portekiz|Belçika)/;
-  const leagues = [...counts].sort((a, b) => (isU(b[0]) - isU(a[0])) || (top.test(b[0]) - top.test(a[0])) || a[0].localeCompare(b[0], 'tr'));
+  const sel = l => S.leagues.has(l);
+  const leagues = [...counts].sort((a, b) => (sel(b[0]) - sel(a[0])) || (isU(b[0]) - isU(a[0])) || (top.test(b[0]) - top.test(a[0])) || a[0].localeCompare(b[0], 'tr'));
   $('#sheetBody').innerHTML = `
     <div class="sheet-head"><h2 id="sheetTitle">Ligler</h2><button class="btn" data-act="lgclear">${S.leagues.size ? 'Temizle' : 'Tümü seçili'}</button></div>
     <p class="note" style="margin:0">Seçtiğiniz ligler En Olası, Maçlar ve sürpriz kuponda kullanılır. Hiçbiri seçili değilse tüm ligler gösterilir.</p>
-    <div class="list">${leagues.map(([l, n]) => `<button class="lg-row" role="checkbox" data-lg="${esc(l)}" aria-checked="${S.leagues.has(l)}"><span class="box"></span><span class="nm">${esc(l)}</span><span class="ct num">${n}</span></button>`).join('')}</div>`;
+    <div class="lg-search"><input id="lgq" type="search" inputmode="search" autocomplete="off" placeholder="Lig ya da ülke ara" aria-label="Lig ara"></div>
+    <div class="list" id="lglist">${leagues.map(([l, n]) => `<button class="lg-row" role="checkbox" data-lg="${esc(l)}" data-q="${esc(fold(l))}" aria-checked="${S.leagues.has(l)}"><span class="box"></span><span class="nm">${esc(l)}</span><span class="ct num">${n}</span></button>`).join('')}<div class="lg-empty" id="lgnone" hidden>Bu aramayla eşleşen lig yok.</div></div>`;
+  $('#lgq').addEventListener('input', ev => {
+    const q = fold(ev.target.value.trim());
+    let shown = 0;
+    $$('#lglist .lg-row').forEach(r => { const ok = !q || r.dataset.q.includes(q); r.hidden = !ok; if (ok) shown++; });
+    $('#lgnone').hidden = shown > 0;
+  });
   $('#sheetBody').scrollTop = 0;
   curEvent = null;
   openSheet();
