@@ -4,3 +4,5 @@ __pycache__/
 data/history/
 data/odds.json
 site/data/
+data/detail/
+probe/
