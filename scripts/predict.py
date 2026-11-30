@@ -119,7 +119,7 @@ def detail_markets(raw: list[dict], probs: dict | None, weights: dict, status: s
         if len(odds) >= 2:
             if non_excl and 1.9 < imp < 2.8:
                 p_mkt = devig(odds, 2.0)
-            elif not non_excl and 1.0 < imp < 1.6:
+            elif not non_excl and 1.0 < imp < (2.0 if m["mrst"] in (86, 717, 718) else 1.6):  # skor pazarlarında iddaa marjı ~%50
                 p_mkt = devig(odds)
         have_model = all(x is not None for x in p_mod) and len(sels) >= 2
         if have_model and p_mkt is None and not non_excl:
