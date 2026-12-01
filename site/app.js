@@ -76,7 +76,8 @@ let byId = new Map();
 let pickKey = new Set();
 const S = { tab: store.get('tab', 'picks'), day: 'all', slip: store.get('slip', []).filter(x => x && x.o), stake: store.get('stake', 100),
   minOdd: store.get('minOdd', 1.5), pcat: store.get('pcat', 'all'), leagues: new Set(store.get('leagues', [])),
-  b: Object.assign({ type: 'kgkg', n: 3, scope: 'leagues' }, store.get('builder', {})), proposal: null };
+  b: Object.assign({ type: 'kgkg', n: 3, scope: 'leagues' }, store.get('builder', {})), proposal: null,
+  readyCount: store.get('readyCount', 3), ready: null };
 if (!['kgkg', 'g6', 'mix'].includes(S.b.type)) S.b.type = 'kgkg';  // eski kayıtlı tür
 const detailCache = new Map();
 
@@ -91,6 +92,7 @@ async function load(manual) {
     byId = new Map(D.events.map(e => [e.id, e]));
     pickKey = new Set(D.picks.map(p => `${p.id}|${p.m}|${p.s}`));
     S.slip = S.slip.filter(x => byId.has(x.id));
+    S.ready = null;
     detailCache.clear();
     if (manual) toast('Güncellendi');
     render(true);
@@ -497,6 +499,93 @@ function builderHTML() {
   </div>`;
 }
 
+
+/* ---------- hazır kuponlar: toplam oranı en az 100 ---------- */
+// Amaç: hedef orana, tutma olasılığını en az düşürerek ulaşmak. Her seçimin "maliyeti" -ln(p),
+// "katkısı" ln(oran). Maliyet/katkı oranı küçük olanlar (marjı düşük, verimli seçimler) önce alınır.
+const READY_TARGET = 100;
+const READY_KINDS = [
+  { id: 'denge', label: 'Dengeli', desc: 'Tüm pazarlardan en verimli seçimler', min: 1.3, max: 4, src: 'top' },
+  { id: 'az', label: 'Az maçlı', desc: 'Daha yüksek oranlarla, en az maçla', min: 2.2, max: 9, src: 'top' },
+  { id: 'surpriz', label: 'Sürpriz', desc: 'İY/2Y KG Var, her iki yarıda KG, 6+ gol…', min: 2, max: 40, src: 'sur' },
+];
+function readyCandidates(e, kind) {
+  const out = [];
+  // p×oran 1,25'i aşan seçenek veri hatasıdır (iddaa marjıyla mümkün değil): alınmaz
+  const add = (m, l, o, p, ev) => { if (p && o >= kind.min && o <= kind.max && p < 0.97 && p * o <= 1.25) out.push({ id: e.id, m, s: l, o, p, ev, cost: -Math.log(p) / Math.log(o) }); };
+  if (kind.src === 'sur') (e.sur || []).forEach(x => add(x.m, x.l, x.o, x.p, x.ev));
+  else if (e.top && e.top.length) e.top.forEach(x => add(x.m, x.l, x.o, x.p, x.ev));
+  else (e.markets || []).forEach(m => m.sel.forEach(x => add(marketName(m.m), selName(m.m, x.s), x.o, x.p, x.ev)));
+  return out.sort((a, b) => a.cost - b.cost);
+}
+const MAX_SAME_MARKET = 2;  // bir kuponda aynı pazardan en fazla 2 seçim
+function buildReady(count, shuffle) {
+  const pool = upcoming().filter(e => new Date(e.kickoff) > Date.now()).filter(inLeague);
+  const usedMatches = new Set();
+  const coupons = [];
+  for (const kind of READY_KINDS.slice(0, count)) {
+    // her maçın bu türdeki adayları (en verimliden başlayarak)
+    let cands = [];
+    for (const e of pool) {
+      readyCandidates(e, kind).slice(0, 4).forEach((c, k) => cands.push({ ...c, mbs: e.mbs || 1, score: c.cost + k * 0.01 + (shuffle ? Math.random() * 0.08 : 0) }));
+    }
+    cands.sort((a, b) => (usedMatches.has(a.id) - usedMatches.has(b.id)) || a.score - b.score);
+    const items = [], inCoupon = new Set(), perMarket = new Map();
+    let odd = 1;
+    const fits = c => !inCoupon.has(c.id) && (perMarket.get(c.m) || 0) < MAX_SAME_MARKET;
+    const take = c => { items.push(c); inCoupon.add(c.id); perMarket.set(c.m, (perMarket.get(c.m) || 0) + 1); odd *= c.o; };
+    for (const c of cands) {
+      if (odd >= READY_TARGET) break;
+      if (!fits(c)) continue;
+      if (odd * c.o >= READY_TARGET) {
+        // son seçim: 100'ü geçmeye yeten adaylar içinde olasılığı en yüksek olanı al (gereksiz yüksek oran yok)
+        const last = cands.filter(x => fits(x) && odd * x.o >= READY_TARGET).sort((x, y) => y.p - x.p)[0];
+        take(last); break;
+      }
+      take(c);
+    }
+    // MBS: kupondaki maç sayısı, içindeki en yüksek MBS'den az olamaz
+    let need = Math.max(0, ...items.map(x => x.mbs));
+    while (items.length < need) {
+      const extra = cands.find(c => fits(c) && c.mbs <= Math.max(need, items.length + 1));
+      if (!extra) break;
+      take(extra); need = Math.max(need, extra.mbs);
+    }
+    if (odd < READY_TARGET || items.length < need) { coupons.push({ kind, items: [], short: true }); continue; }
+    items.forEach(x => usedMatches.add(x.id));
+    coupons.push({ kind, items: items.map(x => ({ id: x.id, m: x.m, s: x.s, o: x.o, p: x.p, mbs: x.mbs })) });
+  }
+  S.ready = { count, coupons, pool: pool.length };
+}
+function readyHTML() {
+  const count = S.readyCount;
+  if (!S.ready || S.ready.count !== count) buildReady(count, false);
+  const R = S.ready;
+  const cards = R.coupons.map((c, i) => {
+    if (!c.items.length) return `<div class="ready-card"><div class="ready-head"><b>Kupon ${i + 1} · ${esc(c.kind.label)}</b></div><p class="note" style="margin:0">Seçili liglerde bu türle 100 orana ulaşacak kadar uygun maç yok. Lig filtresini genişletin.</p></div>`;
+    const st = couponStats(c.items);
+    return `<div class="ready-card">
+      <div class="ready-head"><div><b>Kupon ${i + 1} · ${esc(c.kind.label)}</b><small>${esc(c.kind.desc)}</small></div><div class="ready-odd num">${nf(st.odd)}</div></div>
+      <div class="list">${c.items.map(x => { const e = byId.get(x.id); return `<div class="slip-row" style="grid-template-columns:1fr auto">${slipInfo(x, e)}
+        <div style="text-align:right"><div class="num" style="font-weight:700">${nf(x.o)}</div><div class="num" style="font-size:12px;color:var(--ink-3)">${pct(x.p)}</div></div></div>`; }).join('')}</div>
+      <dl class="slip-total">
+        <div class="stat"><dt>Maç</dt><dd class="num">${c.items.length}</dd></div>
+        <div class="stat"><dt>Tutma olasılığı</dt><dd class="num">${st.p == null ? '–' : pct(st.p, st.p < .01 ? 2 : 1)}</dd></div>
+        <div class="stat"><dt>100 ₺'de ort.</dt><dd class="num" style="color:var(--neg)">${st.ev == null ? '–' : (st.ev >= 0 ? '+' : '−') + nf(Math.abs(st.ev * 100), 0) + ' ₺'}</dd></div>
+      </dl>
+      <button class="btn primary block" data-act="useready" data-i="${i}">Bu kuponu kuponuma aktar</button>
+    </div>`;
+  }).join('');
+  return `<div class="builder">
+    <div><h3>Hazır kuponlar · oran ≥ 100</h3><p>${S.leagues.size ? `Seçili ${S.leagues.size} ligdeki` : 'Tüm liglerdeki'} maçlardan, 100 orana tutma olasılığını en az düşürerek ulaşan kuponlar. Kuponlar mümkün olduğunca farklı maçlardan oluşur. 100 oranlı bir kuponun tutma olasılığı %1'in altındadır.</p></div>
+    <div style="display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center">
+      <div class="seg" role="group">${[2, 3].map(n => `<button data-rc="${n}" aria-pressed="${count === n}">${n} kupon</button>`).join('')}</div>
+      <button class="btn" data-act="rerollready">Yenile</button>
+    </div>
+  </div>
+  ${cards}`;
+}
+
 function vSlip() {
   const el = $('#view-slip');
   const it = slipItems();
@@ -520,7 +609,7 @@ function vSlip() {
       <div class="stake"><label>Olası kazanç</label><b class="num" id="win" style="font-size:20px">${nf(S.stake * st.odd)} ₺</b></div>
       <button class="btn block" data-act="clear">Kuponu temizle</button>`;
   }
-  el.innerHTML = builderHTML() + mine + `<p class="note">Olasılık, seçimlerin birbirinden bağımsız olduğu varsayımıyla hesaplanır. Kâr payları kupondaki her maçla çarpılarak birikir.</p>`;
+  el.innerHTML = readyHTML() + builderHTML() + mine + `<p class="note">Olasılık, seçimlerin birbirinden bağımsız olduğu varsayımıyla hesaplanır. Kâr payları kupondaki her maçla çarpılarak birikir.</p>`;
   const st = $('#stake');
   if (st) st.addEventListener('input', ev2 => { S.stake = Math.max(0, +ev2.target.value || 0); store.set('stake', S.stake); $('#win').textContent = nf(S.stake * couponStats(it).odd) + ' ₺'; });
 }
@@ -637,6 +726,7 @@ function closeSheet(fromPop) {
   if (!fromPop && history.state && history.state.sheet) history.back();
   if (lastFocus) lastFocus.focus({ preventScroll: true });
   curDetail = null;
+  S.ready = null;
   render(false);
 }
 addEventListener('popstate', () => closeSheet(true));
@@ -748,6 +838,8 @@ document.addEventListener('click', e => {
     refreshLeagueSheet(sheetLeagues);
     return;
   }
+  const rc = e.target.closest('[data-rc]');
+  if (rc) { S.readyCount = +rc.dataset.rc; store.set('readyCount', S.readyCount); S.ready = null; vSlip(); return; }
   const bopt = e.target.closest('[data-b]');
   if (bopt) { const k = bopt.dataset.b; S.b[k] = k === 'n' ? +bopt.dataset.v : bopt.dataset.v; store.set('builder', S.b); S.proposal = null; vSlip(); return; }
   const act = e.target.closest('[data-act]');
@@ -757,6 +849,8 @@ document.addEventListener('click', e => {
     else if (a === 'reroll') { buildCoupon(true); vSlip(); }
     else if (a === 'useprop' && S.proposal) { S.slip = S.proposal.items.slice(); saveSlip(); toast('Öneri kupona aktarıldı'); vSlip(); }
     else if (a === 'clear') { S.slip = []; saveSlip(); vSlip(); }
+    else if (a === 'rerollready') { buildReady(S.readyCount, true); vSlip(); }
+    else if (a === 'useready') { const c = S.ready.coupons[+act.dataset.i]; S.slip = c.items.slice(); saveSlip(); toast('Kupon aktarıldı'); vSlip(); }
     else if (a === 'uefacoupon') { S.b.scope = 'uefa'; store.set('builder', S.b); S.tab = 'slip'; buildCoupon(false); render(true); }
     else if (a === 'lgclear') { S.leagues.clear(); store.set('leagues', []); refreshLeagueSheet(sheetLeagues); }
     return;

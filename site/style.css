@@ -329,3 +329,11 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .pick .what { overflow-wrap: anywhere; }
 .pick .si-mkt { margin-top: 2px; }
 .pick .who { white-space: normal; overflow-wrap: anywhere; margin-top: 2px; }
+
+/* Hazır kuponlar */
+.ready-card { background: var(--surface); border-radius: var(--r-card); padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.ready-card .list { background: var(--raised); }
+.ready-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.ready-head b { display: block; font-size: 17px; letter-spacing: -0.01em; }
+.ready-head small { display: block; font-size: 13px; color: var(--ink-2); margin-top: 2px; }
+.ready-odd { font-size: 26px; font-weight: 800; letter-spacing: -0.03em; color: var(--accent); white-space: nowrap; }

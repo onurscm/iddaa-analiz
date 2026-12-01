@@ -75,6 +75,9 @@ def category(m: dict) -> str:
 
 
 PICK_THRESHOLDS = (1.3, 1.5, 1.8, 2.0)
+# Beklenen değeri bunun üstünde çıkan seçenek öneri listelerine alınmaz: iddaa marjıyla gerçekçi değil,
+# neredeyse her zaman eksik listelenmiş pazar ya da eşleştirme hatasıdır.
+MAX_PLAUSIBLE_EV = 0.25
 PICK_CATS = ("all", "MS", "Gol", "Yarılar", "Kombine", "Handikap", "Skor", "İY Skor", "Korner")
 
 
@@ -123,8 +126,12 @@ def detail_markets(raw: list[dict], probs: dict | None, weights: dict, status: s
                 p_mkt = devig(odds)
         have_model = all(x is not None for x in p_mod) and len(sels) >= 2
         if have_model and p_mkt is None and not non_excl:
+            # Yalnızca pazarın bütün seçenekleri listelendiyse (model olasılıkları toplamı ~1) yuvarlama
+            # farkını düzelt. Bir seçeneği bahse kapalı, eksik listelenmiş pazarda ölçeklemek kalan
+            # seçeneklerin olasılığını şişirir (ör. 2 seçenekli handikapta HMS X %20 → %59).
             s_ = sum(p_mod)
-            p_mod = [x / s_ for x in p_mod] if s_ > 0 else p_mod
+            if 0.97 <= s_ <= 1.03:
+                p_mod = [x / s_ for x in p_mod]
         fam = "AU" if m["mrst"] in (101, 60, 603, 604, 4, 89, 91, 720, 821, 719, 722, 723) else "MS"
         w = weights.get(fam, weights["default"]) if have_model and p_mkt is not None else (1.0 if have_model else 0.0)
         if p_mkt is None and not have_model:
@@ -147,10 +154,11 @@ def detail_markets(raw: list[dict], probs: dict | None, weights: dict, status: s
             if pc == "Skor":
                 # maç sonu skoru ile ilk yarı skoru ayrı türler; "diğer" belirli bir skor olmadığı için dışarıda
                 pc = None if x["l"].strip().lower().startswith("diğer") else {86: "Skor", 717: "İY Skor"}.get(m["mrst"])
-            if pc and pf is not None and 1.25 <= x["o"] <= (30 if pc == "Skor" else 8):
+            plausible = pf is not None and ev <= MAX_PLAUSIBLE_EV  # iddaa marjlarında bundan yükseği veri hatasıdır
+            if pc and plausible and 1.25 <= x["o"] <= (30 if pc == "Skor" else 8):
                 cand.append({"m": m.get("name"), "l": x["l"], "o": x["o"], "p": round(pf, 4), "ev": round(ev, 4), "c": pc,
                              "mg": round(imp / (2 if non_excl else 1) - 1, 4) if p_mkt is not None else None})
-            if k in SURPRISE_KEYS and pf is not None and 2.0 <= x["o"] <= SURPRISE_MAX_ODD.get(k, 15):
+            if k in SURPRISE_KEYS and plausible and 2.0 <= x["o"] <= SURPRISE_MAX_ODD.get(k, 15):
                 sur.append({"k": k, "l": x["l"], "m": m.get("name"), "o": x["o"], "p": round(pf, 4), "ev": round(ev, 4),
                             "w": SURPRISE_KEYS[k], "mbs": m.get("mbs")})
         out.append({"name": m.get("name"), "cat": category(m), "pop": m["mrst"] in POPULAR or (m["mrst"] == 101 and str(m.get("sov")) in ("2.5",)),
