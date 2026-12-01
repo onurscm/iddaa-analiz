@@ -48,16 +48,16 @@ SEL = {
 }
 
 
-def get_json(url: str) -> dict:
+def get_json(url: str, attempts: int = 3) -> dict:
     last = None
-    for attempt in range(3):
+    for attempt in range(attempts):
         try:
             req = urllib.request.Request(url, headers=HEADERS)
             with urllib.request.urlopen(req, timeout=40) as r:
                 return json.loads(r.read())
         except Exception as e:  # noqa: BLE001
             last = e
-            time.sleep(3 * (attempt + 1))
+            time.sleep(min(60, 4 * 2 ** attempt))  # 4, 8, 16, 32, 60 sn
     raise RuntimeError(f"{url}: {last}")
 
 
@@ -185,7 +185,7 @@ def main() -> None:
         data = json.loads(Path(sys.argv[2]).read_text())
         now_ms = 0
     else:
-        data = get_json(LIST_URL)
+        data = get_json(LIST_URL, attempts=5)  # bülten olmadan devam edilemez: daha ısrarlı dene
         now_ms = time.time() * 1000
     events = convert(data, now_ms)
     if not events:
